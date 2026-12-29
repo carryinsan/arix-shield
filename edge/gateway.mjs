@@ -1,9 +1,10 @@
+import { createWebSocketSseGuard } from '../api/_lib/surface-guards.js';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
 import { readFile } from 'node:fs/promises';
 import { createPrivateKey, randomBytes } from 'node:crypto';
-import { isIP } from 'node:net';
+import net, { isIP } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { createOriginProof } from '../api/_lib/origin-lock.js';
 import { cidrContains, parseCidr } from '../api/_lib/cidr.js';
@@ -241,7 +242,13 @@ export function createEdgeGatewayServer({
   shedHeadersTimeoutMs = 2000,
   shedKeepAliveTimeoutMs = 1000,
   normalHeadersTimeoutMs = 10_000,
-  normalKeepAliveTimeoutMs = 5000
+  normalKeepAliveTimeoutMs = 5000,
+  allowWebSockets = false,
+  wsMaxConnectionsPerIp = 20,
+  wsMaxMessagesPerMinute = 120,
+  wsMaxMessageBytes = 65536,
+  wsIdleTimeoutMs = 60_000,
+  wsAllowedOrigins = null
 } = {}) {
   const target = upstreamUrl instanceof URL ? upstreamUrl : new URL(String(upstreamUrl || ''));
   if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.hash || target.pathname !== '/' || target.search) throw new TypeError('EDGE_UPSTREAM_URL must be an HTTP(S) URL without credentials or a fragment.');
@@ -305,7 +312,13 @@ export function createEdgeGatewayServer({
       if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method)) return json(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
       if (singletonHeaderViolations(req.rawHeaders)) return json(res, 400, { error: 'Ambiguous duplicate request header.' });
       if (req.headers['transfer-encoding'] && req.headers['content-length']) return json(res, 400, { error: 'Ambiguous request framing.' });
-      if (req.headers.upgrade || req.headers.expect) return json(res, 417, { error: 'Protocol upgrade and expectation requests are not supported.' });
+      if (req.headers.expect) return json(res, 417, { error: 'Expectation requests are not supported.' });
+      if (req.headers.upgrade) {
+        const isWs = String(req.headers.upgrade).toLowerCase() === 'websocket';
+        if (!isWs || process.env.ARIX_ALLOW_WEBSOCKETS !== 'true') {
+          return json(res, 417, { error: 'Protocol upgrade requests require ARIX_ALLOW_WEBSOCKETS=true and WebSocket guard.' });
+        }
+      }
       if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url)) return json(res, 400, { error: 'Invalid request target.' });
       const resolved = new URL(req.url, target);
       if (resolved.origin !== target.origin || resolved.username || resolved.password) return json(res, 400, { error: 'Invalid request target.' });
@@ -366,8 +379,103 @@ export function createEdgeGatewayServer({
   server.on('clientError', (_error, socket) => {
     if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   });
+  const activeWsSockets = new Set();
+  const wsGuard = createWebSocketSseGuard({
+    maxConnectionsPerActor: boundedInteger(wsMaxConnectionsPerIp, 20, 1, 500),
+    maxFramesPerMinute: boundedInteger(wsMaxMessagesPerMinute, 120, 1, 10000),
+    maxMessageBytes: boundedInteger(wsMaxMessageBytes, 65536, 1024, 4 * 1024 * 1024),
+    idleTimeoutMs: boundedInteger(wsIdleTimeoutMs, 60_000, 1000, 600_000),
+    allowedOrigins: Array.isArray(wsAllowedOrigins) ? wsAllowedOrigins : []
+  });
+  const rejectUpgrade = (socket, status, text) => {
+    if (socket.writable) {
+      socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    }
+    socket.destroy();
+  };
+  server.on('upgrade', async (req, socket, head) => {
+    const allowWs = allowWebSockets === true || process.env.ARIX_ALLOW_WEBSOCKETS === 'true';
+    const isWs = String(req.headers?.upgrade || '').toLowerCase() === 'websocket';
+    if (!allowWs || !isWs) return rejectUpgrade(socket, 417, 'Expectation Failed');
+    if (singletonHeaderViolations(req.rawHeaders || [])) return rejectUpgrade(socket, 400, 'Bad Request');
+    if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url)) {
+      return rejectUpgrade(socket, 400, 'Bad Request');
+    }
+    const clientIp = trustedClientIp(req, cidrs, clientIpHeader);
+    if (!clientIp) return rejectUpgrade(socket, 400, 'Bad Request');
+    const connId = randomBytes(12).toString('hex');
+    const handshake = await wsGuard.authorizeHandshake({
+      connectionId: connId,
+      protocol: 'websocket',
+      origin: String(req.headers?.origin || ''),
+      actorId: clientIp,
+      headers: req.headers || {}
+    });
+    if (!handshake.allowed) return rejectUpgrade(socket, handshake.status || 403, 'Forbidden');
+
+    const upstreamPort = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
+    const upstreamSocket = target.protocol === 'https:'
+      ? tls.connect({
+          host: target.hostname,
+          port: upstreamPort,
+          servername: target.hostname,
+          rejectUnauthorized: true,
+          minVersion: 'TLSv1.2',
+          ...(upstreamCa ? { ca: upstreamCa } : {}),
+          ...(upstreamCert && upstreamKey ? { cert: upstreamCert, key: upstreamKey } : {})
+        })
+      : net.connect({ host: target.hostname, port: upstreamPort });
+
+    activeWsSockets.add(socket);
+    activeWsSockets.add(upstreamSocket);
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      activeWsSockets.delete(socket);
+      activeWsSockets.delete(upstreamSocket);
+      wsGuard.closeConnection(connId);
+      if (!socket.destroyed) socket.destroy();
+      if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+    };
+    socket.setTimeout(boundedInteger(wsIdleTimeoutMs, 60_000, 1000, 600_000), cleanup);
+    upstreamSocket.setTimeout(boundedInteger(wsIdleTimeoutMs, 60_000, 1000, 600_000), cleanup);
+    socket.on('error', cleanup);
+    socket.on('end', cleanup);
+    socket.on('close', cleanup);
+    upstreamSocket.on('error', cleanup);
+    upstreamSocket.on('end', cleanup);
+    upstreamSocket.on('close', cleanup);
+
+    const proof = createOriginProof({ privateKey: signingKey, timestamp: Date.now(), nonce: randomBytes(16).toString('base64url'), method: 'GET', url: req.url, clientIp, body: Buffer.alloc(0) });
+    const headerLines = [`GET ${req.url} HTTP/1.1`, `Host: ${target.host}`];
+    for (const [k, v] of Object.entries(req.headers || {})) {
+      const lower = k.toLowerCase();
+      if (lower === 'host' || FORWARDED_HEADERS.has(lower) || lower === 'x-arix-origin-proof' || lower === 'x-arix-client-ip') continue;
+      if (Array.isArray(v)) {
+        for (const item of v) headerLines.push(`${k}: ${String(item).replace(/[\r\n]/g, '')}`);
+      } else if (v !== undefined) {
+        headerLines.push(`${k}: ${String(v).replace(/[\r\n]/g, '')}`);
+      }
+    }
+    headerLines.push(`X-Arix-Origin-Proof: ${proof}`);
+    headerLines.push(`X-Arix-Client-Ip: ${clientIp}`);
+    headerLines.push(`X-Forwarded-For: ${clientIp}`);
+    upstreamSocket.write(`${headerLines.join('\r\n')}\r\n\r\n`);
+    if (head && head.length > 0) upstreamSocket.write(head);
+
+    socket.on('data', (chunk) => {
+      const check = wsGuard.inspectFrame({ connectionId: connId, byteLength: chunk.length });
+      if (!check.allowed) return cleanup();
+      if (upstreamSocket.writable) upstreamSocket.write(chunk);
+    });
+    upstreamSocket.on('data', (chunk) => {
+      if (socket.writable) socket.write(chunk);
+    });
+  });
+
   server.on('dropRequest', (_req, socket) => { if (socket.writable) socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); });
-  server.on('close', () => upstreamTls.agent?.destroy());
+  server.on('close', () => { for (const ws of activeWsSockets) { try { ws.destroy(); } catch {} } activeWsSockets.clear(); upstreamTls.agent?.destroy(); });
   return server;
 }
 

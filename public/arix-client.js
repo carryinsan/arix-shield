@@ -2,23 +2,48 @@
   'use strict';
   const script = document.currentScript;
   const key = script?.dataset?.arixKey;
-  if (!key || !key.startsWith('ARIX_LIVE_') || !crypto?.subtle || !('indexedDB' in window)) return;
+  if (!key || !key.startsWith('ARIX_LIVE_') || !crypto?.subtle) return;
   const endpoint = new URL('/api/shield', script.src).href;
   const encoder = new TextEncoder(); const decoder = new TextDecoder();
-  let clearance = null; let clearanceTicket = null; let clearanceExpiresAt = 0; let flowTicket = null; let fetchWrapped = false; let clientPacingUntil = 0; let nextPacedReadAt = 0; let eventStats = { count: 0, first: 0, last: 0, minInterval: Infinity, points: [], keyDownAt: new Map(), keyboardDwells: [], keyboardSamples: 0, focusTransitions: 0 }; let timer = null;
+  let clearance = null; let clearanceTicket = null; let clearanceExpiresAt = 0; let flowTicket = null; let fetchWrapped = false; let xhrWrapped = false; let formWrapped = false; let skimmerGuardInstalled = false; let memoryKeyPair = null; let clockOffsetMs = 0; let syncedProtectedPaths = []; let skimmerGuardEnabled = true; let allowedSkimmerDomains = []; let clientPacingUntil = 0; let nextPacedReadAt = 0; let eventStats = { count: 0, first: 0, last: 0, minInterval: Infinity, points: [], keyDownAt: new Map(), keyboardDwells: [], keyboardSamples: 0, focusTransitions: 0 }; let timer = null;
   const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
   const unb64 = (value) => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4)), (character) => character.charCodeAt(0));
   const uid = () => b64(crypto.getRandomValues(new Uint8Array(18)));
   function openDb() { return new Promise((resolve, reject) => { const request = indexedDB.open('arixshield-pop', 1); request.onupgradeneeded = () => request.result.createObjectStore('keys'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
   async function storeKeyPair(pair) { const db = await openDb(); await new Promise((resolve, reject) => { const tx = db.transaction('keys', 'readwrite'); tx.objectStore('keys').put(pair, key); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); }); db.close(); }
   async function loadKeyPair() { const db = await openDb(); const value = await new Promise((resolve, reject) => { const request = db.transaction('keys').objectStore('keys').get(key); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); db.close(); return value || null; }
-  async function getKeyPair() { let pair = await loadKeyPair(); if (!pair) { pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']); await storeKeyPair(pair); } return pair; }
-  async function proof(pair) { const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey); const header = b64(encoder.encode(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk }))); const payload = b64(encoder.encode(JSON.stringify({ htm: 'POST', htu: endpoint, iat: Math.floor(Date.now() / 1000), jti: uid() }))); const input = `${header}.${payload}`; const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, encoder.encode(input)); return `${input}.${b64(signature)}`; }
-  async function requestProof(pair, url, method, bodyBytes, nonce) { const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey); const header = b64(encoder.encode(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk }))); const digest = await crypto.subtle.digest('SHA-256', bodyBytes); const payload = b64(encoder.encode(JSON.stringify({ htm: method.toUpperCase(), htu: new URL(url, location.href).href, iat: Math.floor(Date.now() / 1000), jti: uid(), ath: b64(digest), nonce }))); const input = `${header}.${payload}`; const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, encoder.encode(input)); return `${input}.${b64(signature)}`; }
+  async function getKeyPair() {
+    if (memoryKeyPair) return memoryKeyPair;
+    let pair = null;
+    if ('indexedDB' in window) { try { pair = await loadKeyPair(); } catch { pair = null; } }
+    if (!pair) {
+      pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+      if ('indexedDB' in window) { try { await storeKeyPair(pair); } catch { /* Private browsing fallback: keep non-exportable key in memory. */ } }
+    }
+    memoryKeyPair = pair;
+    return pair;
+  }
+  function syncedEpochSeconds() { return Math.floor((Date.now() + clockOffsetMs) / 1000); }
+  function updateClockOffset(response) {
+    try {
+      const serverMs = Number(response?.headers?.get?.('x-arix-server-time'));
+      if (Number.isFinite(serverMs) && serverMs > 1_600_000_000_000) {
+        clockOffsetMs = serverMs - Date.now();
+        return;
+      }
+      const serverDate = response?.headers?.get?.('date');
+      if (serverDate) {
+        const parsed = Date.parse(serverDate);
+        if (Number.isFinite(parsed)) clockOffsetMs = parsed - Date.now();
+      }
+    } catch {}
+  }
+  async function proof(pair) { const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey); const header = b64(encoder.encode(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk }))); const payload = b64(encoder.encode(JSON.stringify({ htm: 'POST', htu: endpoint, iat: syncedEpochSeconds(), jti: uid() }))); const input = `${header}.${payload}`; const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, encoder.encode(input)); return `${input}.${b64(signature)}`; }
+  async function requestProof(pair, url, method, bodyBytes, nonce) { const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey); const header = b64(encoder.encode(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk }))); const digest = await crypto.subtle.digest('SHA-256', bodyBytes); const payload = b64(encoder.encode(JSON.stringify({ htm: method.toUpperCase(), htu: new URL(url, location.href).href, iat: syncedEpochSeconds(), jti: uid(), ath: b64(digest), nonce }))); const input = `${header}.${payload}`; const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, encoder.encode(input)); return `${input}.${b64(signature)}`; }
   function ticketClaims(token) { try { return JSON.parse(decoder.decode(unb64(token.split('.')[0]))); } catch { return null; } }
   function protectedPath(pathname) {
     if (/\/(?:login|signup|checkout|otp|ai)(?:\/|$)/i.test(pathname)) return true;
-    const configured = String(script.dataset.arixProtect || '').split(',').map((value) => value.trim()).filter(Boolean);
+    const configured = [...new Set([...String(script.dataset.arixProtect || '').split(',').map((value) => value.trim()).filter(Boolean), ...syncedProtectedPaths])];
     return configured.some((pattern) => {
       if (pattern.length > 180 || !pattern.startsWith('/')) return false;
       if (pattern.endsWith('/**')) return pathname.startsWith(pattern.slice(0, -2));
@@ -34,7 +59,8 @@
       try { request = input instanceof Request ? new Request(input, init) : new Request(input, init); }
       catch { return originalFetch(input, init); }
       const target = new URL(request.url);
-      if (target.origin !== location.origin || target.pathname === new URL(endpoint).pathname || !target.pathname.startsWith('/api/')) return originalFetch(request);
+      const isApiLike = target.pathname.startsWith('/api/') || target.pathname.startsWith('/v1/') || target.pathname.startsWith('/graphql') || target.pathname.startsWith('/auth/') || protectedPath(target.pathname);
+      if (target.origin !== location.origin || target.pathname === new URL(endpoint).pathname || !isApiLike) return originalFetch(request);
       const headers = new Headers(request.headers);
       let attached = false;
       if (flowTicket) { headers.set('X-Arix-Flow', flowTicket); attached = true; }
@@ -73,13 +99,143 @@
       return response;
     };
     fetchWrapped = true;
+    installXhrAndFormGuards();
+    installSkimmerAndTamperGuards();
   }
-  async function send(pair, body) { return fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Arix-Key': key, 'X-Arix-PoP': await proof(pair) }, body: JSON.stringify(body), mode: 'cors', credentials: 'omit', cache: 'no-store' }); }
+  const TRUSTED_PAYMENT_HOSTS = new Set([
+    'js.stripe.com', 'api.stripe.com', 'checkout.stripe.com',
+    'www.paypal.com', 'api.paypal.com',
+    'checkout.razorpay.com', 'api.razorpay.com',
+    'js.braintreegateway.com', 'web.squarecdn.com', 'checkoutshopper-live.adyen.com',
+    'checkout.shopify.com', 'payu.in', 'secure.payu.in', 'phonepe.com', 'mercury.phonepe.com',
+    'cashfree.com', 'api.cashfree.com',
+    'auth0.com', 'clerk.com', 'clerk.accounts.dev', 'okta.com', 'amazoncognito.com', 'supabase.co'
+  ]);
+  function isLuhnValid(digits) {
+    let sum = 0; let alt = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let n = Number(digits[i]);
+      if (alt) { n *= 2; if (n > 9) n -= 9; }
+      sum += n; alt = !alt;
+    }
+    return sum % 10 === 0;
+  }
+  function bodyExfiltratesLiveSensitiveValue(bodyStr) {
+    if (typeof bodyStr !== 'string' || !bodyStr) return false;
+    const cardCandidates = bodyStr.match(/\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b/g) || [];
+    if (cardCandidates.some((num) => isLuhnValid(num))) return true;
+    const inputs = document.querySelectorAll('input[type="password"], input[autocomplete*="cc-"]');
+    for (const el of inputs) {
+      const val = String(el.value || '').trim();
+      if (val.length >= 6 && bodyStr.includes(val)) return true;
+    }
+    return false;
+  }
+  let preMintedPop = null;
+  async function preMintFormAndXhrPop(targetUrl, method = 'POST') {
+    try {
+      if (!memoryKeyPair || !clearanceTicket || Date.now() >= clearanceExpiresAt) return;
+      const claims = ticketClaims(clearanceTicket);
+      if (!claims?.singleUseNonce) return;
+      preMintedPop = {
+        token: await requestProof(memoryKeyPair, targetUrl, method, new Uint8Array(0), claims.singleUseNonce),
+        expiresAt: Date.now() + 25_000
+      };
+    } catch {}
+  }
+  function isApprovedExfilDomain(urlString) {
+    try {
+      const parsed = new URL(urlString, location.href);
+      if (parsed.origin === location.origin || parsed.href === endpoint) return true;
+      const host = parsed.hostname.toLowerCase();
+      if (TRUSTED_PAYMENT_HOSTS.has(host) || [...TRUSTED_PAYMENT_HOSTS].some((h) => host.endsWith(`.${h}`))) return true;
+      return allowedSkimmerDomains.some((d) => host === d || (d.startsWith('*.') && host.endsWith(d.slice(1))));
+    } catch { return false; }
+  }
+  function pageHasSensitiveInputs() {
+    return Boolean(document.querySelector('input[type="password"], input[autocomplete*="cc-"], input[name*="card" i], input[name*="cvv" i]'));
+  }
+  function installXhrAndFormGuards() {
+    if (!xhrWrapped && typeof XMLHttpRequest === 'function') {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function arixXhrOpen(method, url, ...rest) {
+        this.__arixMethod = String(method || 'GET').toUpperCase();
+        this.__arixUrl = String(url || '');
+        return origOpen.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype.send = function arixXhrSend(body) {
+        try {
+          const target = new URL(this.__arixUrl, location.href);
+          if (skimmerGuardEnabled && pageHasSensitiveInputs() && !isApprovedExfilDomain(target.href) && bodyExfiltratesLiveSensitiveValue(body)) {
+            throw new Error('ArixShield Skimmer Guard blocked unauthorized sensitive field exfiltration.');
+          }
+          if (target.origin === location.origin && target.pathname !== new URL(endpoint).pathname) {
+            if (flowTicket) this.setRequestHeader('X-Arix-Flow', flowTicket);
+            if (protectedPath(target.pathname) && clearanceTicket && Date.now() < clearanceExpiresAt) {
+              this.setRequestHeader('X-Arix-Clearance', clearanceTicket);
+              if (preMintedPop && Date.now() < preMintedPop.expiresAt) {
+                this.setRequestHeader('X-Arix-PoP', preMintedPop.token);
+                preMintedPop = null;
+              }
+            }
+          }
+        } catch (err) {
+          if (String(err?.message || '').includes('Skimmer Guard')) throw err;
+        }
+        return origSend.call(this, body);
+      };
+      xhrWrapped = true;
+    }
+    if (!formWrapped) {
+      document.addEventListener('submit', (event) => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        try {
+          const actionUrl = new URL(form.getAttribute('action') || location.href, location.href);
+          if (skimmerGuardEnabled && form.querySelector('input[type="password"], input[autocomplete*="cc-"]') && !isApprovedExfilDomain(actionUrl.href)) {
+            event.preventDefault();
+            return;
+          }
+          if (actionUrl.origin === location.origin && clearanceTicket && Date.now() < clearanceExpiresAt) {
+            let input = form.querySelector('input[name="_arix_clearance"]');
+            if (!input) { input = document.createElement('input'); input.type = 'hidden'; input.name = '_arix_clearance'; form.appendChild(input); }
+            input.value = clearanceTicket;
+            if (preMintedPop && Date.now() < preMintedPop.expiresAt) {
+              let popInput = form.querySelector('input[name="_arix_pop"]');
+              if (!popInput) { popInput = document.createElement('input'); popInput.type = 'hidden'; popInput.name = '_arix_pop'; form.appendChild(popInput); }
+              popInput.value = preMintedPop.token;
+              preMintedPop = null;
+            }
+          }
+        } catch {}
+      }, true);
+      formWrapped = true;
+    }
+  }
+  function installSkimmerAndTamperGuards() {
+    if (skimmerGuardInstalled) return;
+    skimmerGuardInstalled = true;
+    if (typeof navigator.sendBeacon === 'function') {
+      const origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function arixGuardedBeacon(url, data) {
+        if (skimmerGuardEnabled && pageHasSensitiveInputs() && !isApprovedExfilDomain(String(url))) return false;
+        return origBeacon(url, data);
+      };
+    }
+    try {
+      if (window.top !== window.self && script.dataset.arixAllowFrame !== 'true') {
+        document.documentElement.setAttribute('data-arix-framed', 'true');
+      }
+    } catch {}
+  }
+  async function send(pair, body) { const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Arix-Key': key, 'X-Arix-PoP': await proof(pair) }, body: JSON.stringify(body), mode: 'cors', credentials: 'omit', cache: 'no-store' }); updateClockOffset(res); return res; }
+  async function syncClientConfig(pair) { try { const res = await send(pair, { action: 'client-config' }); if (!res.ok) return; const cfg = await res.json(); if (Array.isArray(cfg?.policy?.protectedPaths)) syncedProtectedPaths = cfg.policy.protectedPaths; if (typeof cfg?.policy?.skimmerGuardEnabled === 'boolean') skimmerGuardEnabled = cfg.policy.skimmerGuardEnabled; if (Array.isArray(cfg?.policy?.allowedSkimmerDomains)) allowedSkimmerDomains = cfg.policy.allowedSkimmerDomains; } catch {} }
   async function loadClearanceKey(pair) { const response = await send(pair, { action: 'clearance-key' }); if (!response.ok) throw new Error(`Clearance key unavailable (${response.status})`); const result = await response.json(); if (result.publicJwk?.alg !== 'RSA-OAEP-256' || !result.publicJwk.kid) throw new Error('Invalid clearance public key.'); return { publicJwk: result.publicJwk, projectId: result.projectId, renderSeed: String(result.renderSeed || '') }; }
   async function encryptJwe(jwk, payload) { const protectedHeader = b64(encoder.encode(JSON.stringify({ alg: 'RSA-OAEP-256', enc: 'A256GCM', kid: jwk.kid, typ: 'JOSE' }))); const rsaKey = await crypto.subtle.importKey('jwk', jwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']); const cekBytes = crypto.getRandomValues(new Uint8Array(32)); const cekKey = await crypto.subtle.importKey('raw', cekBytes, { name: 'AES-GCM' }, false, ['encrypt']); const iv = crypto.getRandomValues(new Uint8Array(12)); const ciphertextAndTag = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(protectedHeader), tagLength: 128 }, cekKey, encoder.encode(JSON.stringify(payload)))); const encryptedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaKey, cekBytes); const ciphertext = ciphertextAndTag.slice(0, -16); const tag = ciphertextAndTag.slice(-16); cekBytes.fill(0); return `${protectedHeader}.${b64(encryptedKey)}.${b64(iv)}.${b64(ciphertext)}.${b64(tag)}`; }
   function recordInteraction(event) { const now = performance.now(); if (!eventStats.first) eventStats.first = now; if (eventStats.last) eventStats.minInterval = Math.min(eventStats.minInterval, now - eventStats.last); eventStats.last = now; eventStats.count = Math.min(500, eventStats.count + 1); if (event?.type === 'keydown') { eventStats.keyboardSamples = Math.min(1000, eventStats.keyboardSamples + 1); if (event.code) eventStats.keyDownAt.set(event.code, now); } if (event?.type === 'keyup' && event.code && eventStats.keyDownAt.has(event.code)) { const dwell = now - eventStats.keyDownAt.get(event.code); eventStats.keyDownAt.delete(event.code); if (dwell >= 0 && dwell <= 2000) { eventStats.keyboardDwells.push(dwell); if (eventStats.keyboardDwells.length > 40) eventStats.keyboardDwells.shift(); } } const point = event?.touches?.[0] || event?.changedTouches?.[0] || event; if (Number.isFinite(point?.clientX) && Number.isFinite(point?.clientY)) { eventStats.points.push({ x: point.clientX, y: point.clientY, t: now }); if (eventStats.points.length > 15) eventStats.points.shift(); } }
   for (const eventName of ['pointerdown', 'pointermove', 'keydown', 'keyup', 'touchstart', 'touchmove', 'wheel']) window.addEventListener(eventName, recordInteraction, { passive: true, capture: true });
-  window.addEventListener('focusin', () => { eventStats.focusTransitions = Math.min(1000, eventStats.focusTransitions + 1); }, true);
+  window.addEventListener('focusin', (e) => { eventStats.focusTransitions = Math.min(1000, eventStats.focusTransitions + 1); const form = e?.target?.closest?.('form'); if (form) { const action = new URL(form.getAttribute('action') || location.href, location.href).href; preMintFormAndXhrPop(action, (form.getAttribute('method') || 'POST').toUpperCase()); } }, true);
   async function collectSignals(renderSeed) {
     const screenWidth = Number(screen.width) || 0; const screenHeight = Number(screen.height) || 0;
     const seedBytes = encoder.encode(String(renderSeed || 'arix-default-seed')); let seed = 2166136261; for (const byte of seedBytes) seed = Math.imul(seed ^ byte, 16777619) >>> 0;
@@ -96,7 +252,7 @@
     canvas.remove(); renderer.remove(); eventStats = { count: 0, first: 0, last: 0, minInterval: Infinity, points: [], keyDownAt: new Map(), keyboardDwells: [], keyboardSamples: 0, focusTransitions: 0 }; return signals;
   }
   async function solvePow(token) { const payload = JSON.parse(decoder.decode(unb64(token.split('.')[0]))); const difficulty = Math.max(8, Math.min(20, Number(payload.difficulty) || 12)); for (let nonce = 0; nonce < 2000000; nonce++) { const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${payload.nonce}:${payload.binding}:${nonce}`))); if (digest[0] === 0 && (digest[1] & ((0xff << (8 - Math.max(0, difficulty - 8))) & 0xff)) === 0) return String(nonce); } throw new Error('Proof-of-work challenge exceeded the local work budget.'); }
-  async function run() { if (document.visibilityState !== 'visible') return; try { const pair = await getKeyPair(); clearance ||= await loadClearanceKey(pair); const started = performance.now(); const telemetry = { projectId: clearance.projectId, path: location.pathname.slice(0, 180), latencyMs: 0, iat: Date.now(), signals: await collectSignals(clearance.renderSeed) }; telemetry.clearanceVersion = 1; const clearanceJwe = await encryptJwe(clearance.publicJwk, telemetry); let response = await send(pair, { clearanceJwe }); let result = await response.json(); if (result.challenge) { const solution = await solvePow(result.challenge); telemetry.latencyMs = Math.round(performance.now() - started); const refreshedJwe = await encryptJwe(clearance.publicJwk, telemetry); response = await send(pair, { clearanceJwe: refreshedJwe, powToken: result.challenge, powSolution: solution }); result = await response.json(); } if (response.ok && typeof result.clearanceTicket === 'string') { clearanceTicket = result.clearanceTicket; clearanceExpiresAt = Date.now() + Math.max(1, Math.min(60, Number(result.expiresInSeconds) || 60)) * 1000 - 5000; await installFetchGuard(pair); } if (!response.ok && script.dataset.debug === 'true') console.warn('[ArixShield] telemetry rejected', response.status, result?.error); } catch (error) { if (script.dataset.debug === 'true') console.warn('[ArixShield] telemetry unavailable', error); } }
+  async function run() { if (document.visibilityState !== 'visible') return; try { const pair = await getKeyPair(); if (!clearance) { clearance = await loadClearanceKey(pair); await syncClientConfig(pair); } const started = performance.now(); const telemetry = { projectId: clearance.projectId, path: location.pathname.slice(0, 180), latencyMs: 0, iat: Date.now(), signals: await collectSignals(clearance.renderSeed) }; telemetry.clearanceVersion = 1; const clearanceJwe = await encryptJwe(clearance.publicJwk, telemetry); let response = await send(pair, { clearanceJwe }); let result = await response.json(); if (result.challenge) { const solution = await solvePow(result.challenge); telemetry.latencyMs = Math.round(performance.now() - started); const refreshedJwe = await encryptJwe(clearance.publicJwk, telemetry); response = await send(pair, { clearanceJwe: refreshedJwe, powToken: result.challenge, powSolution: solution }); result = await response.json(); } if (response.ok && typeof result.clearanceTicket === 'string') { clearanceTicket = result.clearanceTicket; clearanceExpiresAt = Date.now() + Math.max(1, Math.min(60, Number(result.expiresInSeconds) || 60)) * 1000 - 5000; await installFetchGuard(pair); } if (!response.ok && script.dataset.debug === 'true') console.warn('[ArixShield] telemetry rejected', response.status, result?.error); } catch (error) { if (script.dataset.debug === 'true') console.warn('[ArixShield] telemetry unavailable', error); } }
   function start() { if (timer) clearInterval(timer); run(); timer = setInterval(run, 60000); }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') start(); else if (timer) { clearInterval(timer); timer = null; } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();

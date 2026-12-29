@@ -224,7 +224,8 @@ def arix_telemetry(response):
         const data = await jsonFetch('/api/telemetry'); $('#project-title').textContent = data.project.name; $('#project-origin').textContent = `${data.project.origin} · ${data.project.id}`; if (!originsDirty) syncOrigins(data.project);
         status.textContent = 'LIVE · 5S POLL'; status.classList.add('is-good'); status.classList.remove('is-danger');
         $('#metric-requests').textContent = Number(data.metrics.totalRequests || 0).toLocaleString(); $('#metric-blocked').textContent = Number(data.metrics.blockedAttacks || 0).toLocaleString(); $('#metric-trapped').textContent = Number(data.metrics.trappedHackers || 0).toLocaleString(); $('#metric-visitors').textContent = Number(data.metrics.activeVisitors || 0).toLocaleString(); $('#visitor-count').textContent = `${data.metrics.activeVisitors || 0} active`;
-        renderVisitors(data.visitors || []); renderThreats(data.threats || []); renderAttackerGraph(data.threats || []); renderAnalytics(data.analytics, data.auditAnchor); renderCatalog(data.apiCatalog || []); renderReplay(data.forensicReplay || []); syncPolicy(data.policy || {}); renderThreatFeedStatus(data.threatFeedStatus); await updateAuditWitness(data.project.id, data.auditChain);
+        const badgeInput = $('#trust-badge-snippet'); if (badgeInput && typeof data.trustBadge === 'string') badgeInput.value = data.trustBadge;
+        renderVisitors(data.visitors || []); renderThreats(data.threats || []); renderStories(data.stories || []); renderHealth(data.health || null); renderAttackerGraph(data.threats || []); renderAnalytics(data.analytics, data.auditAnchor); renderCatalog(data.apiCatalog || []); renderReplay(data.forensicReplay || []); syncPolicy(data.policy || {}); renderThreatFeedStatus(data.threatFeedStatus); await updateAuditWitness(data.project.id, data.auditChain);
       };
       await poll(); window.setInterval(() => poll().catch((error) => showDashError(error.message)), 5000);
     } catch (error) { showDashError(error.message); if (/sign in/i.test(error.message)) location.href = '/developer'; }
@@ -456,11 +457,20 @@ def arix_telemetry(response):
         autoContainmentEnabled: policy.autoContainmentEnabled === true
       };
       currentPolicyMode = currentPolicy.mode; $('#policy-mode').value = currentPolicy.mode; $('#policy-dc').checked = currentPolicy.blockDatacenterAsn; $('#policy-deception').checked = currentPolicy.deceptionEnabled; $('#policy-abuse').checked = currentPolicy.abuseProtectionEnabled; $('#policy-feeds').checked = currentPolicy.threatFeedEnabled; $('#policy-geo').checked = currentPolicy.geoVelocityEnabled; $('#policy-shadow').checked = currentPolicy.shadowApiCatalogEnabled; $('#policy-forensic').checked = currentPolicy.forensicReplayEnabled; $('#policy-limit').value = currentPolicy.rateLimitPerMinute; $('#policy-alert-webhook').value = currentPolicy.alertWebhookUrl; $('#policy-auto-containment').checked = currentPolicy.autoContainmentEnabled;
+      if ($('#policy-learning')) $('#policy-learning').checked = policy.learningMode === true;
+      if ($('#policy-hive')) $('#policy-hive').checked = policy.hiveImmunityEnabled !== false;
+      if ($('#policy-skimmer')) $('#policy-skimmer').checked = policy.skimmerGuardEnabled !== false;
+      if ($('#policy-dlp')) $('#policy-dlp').checked = policy.dlpEnabled !== false;
+      if ($('#policy-idempotency')) $('#policy-idempotency').checked = policy.idempotencyEnabled !== false;
+      const panicActive = policy.panicMode === true;
+      const panicBadge = $('#panic-status'); const panicBtn = $('#panic-mode-btn');
+      if (panicBadge) { panicBadge.textContent = panicActive ? 'PANIC ACTIVE' : 'NORMAL'; panicBadge.classList.toggle('blocked', panicActive); }
+      if (panicBtn) panicBtn.textContent = panicActive ? 'Disable Panic Mode' : 'Activate Panic Mode';
     }
     $('#save-policy')?.addEventListener('click', async () => {
-      const notice = $('#policy-notice'); const payload = { action: 'policy', mode: $('#policy-mode').value, blockDatacenterAsn: $('#policy-dc').checked, deceptionEnabled: $('#policy-deception').checked, abuseProtectionEnabled: $('#policy-abuse').checked, threatFeedEnabled: $('#policy-feeds').checked, geoVelocityEnabled: $('#policy-geo').checked, shadowApiCatalogEnabled: $('#policy-shadow').checked, forensicReplayEnabled: $('#policy-forensic').checked, rateLimitPerMinute: Number($('#policy-limit').value), alertWebhookUrl: $('#policy-alert-webhook').value.trim(), autoContainmentEnabled: $('#policy-auto-containment').checked };
+      const notice = $('#policy-notice'); const payload = { action: 'policy', mode: $('#policy-mode').value, blockDatacenterAsn: $('#policy-dc').checked, deceptionEnabled: $('#policy-deception').checked, abuseProtectionEnabled: $('#policy-abuse').checked, threatFeedEnabled: $('#policy-feeds').checked, geoVelocityEnabled: $('#policy-geo').checked, shadowApiCatalogEnabled: $('#policy-shadow').checked, forensicReplayEnabled: $('#policy-forensic').checked, rateLimitPerMinute: Number($('#policy-limit').value), alertWebhookUrl: $('#policy-alert-webhook').value.trim(), autoContainmentEnabled: $('#policy-auto-containment').checked, learningMode: Boolean($('#policy-learning')?.checked), hiveImmunityEnabled: Boolean($('#policy-hive')?.checked), skimmerGuardEnabled: Boolean($('#policy-skimmer')?.checked), dlpEnabled: Boolean($('#policy-dlp')?.checked), idempotencyEnabled: Boolean($('#policy-idempotency')?.checked) };
       try {
-        const changedFields = ['mode', 'rateLimitPerMinute', 'blockDatacenterAsn', 'deceptionEnabled', 'abuseProtectionEnabled', 'threatFeedEnabled', 'geoVelocityEnabled', 'shadowApiCatalogEnabled', 'forensicReplayEnabled', 'alertWebhookUrl', 'autoContainmentEnabled'];
+        const changedFields = ['mode', 'rateLimitPerMinute', 'blockDatacenterAsn', 'deceptionEnabled', 'abuseProtectionEnabled', 'threatFeedEnabled', 'geoVelocityEnabled', 'shadowApiCatalogEnabled', 'forensicReplayEnabled', 'alertWebhookUrl', 'autoContainmentEnabled', 'learningMode', 'hiveImmunityEnabled', 'skimmerGuardEnabled', 'dlpEnabled', 'idempotencyEnabled'];
         const changed = changedFields.some((key) => String(currentPolicy[key] ?? '') !== String(payload[key] ?? ''));
         if (changed) {
           const stepUp = await promptStepUp('change security policy');
@@ -480,6 +490,123 @@ def arix_telemetry(response):
         const fields = [['Attribution ID', result.attributionId], ['Session ID', result.sessionId], ['User ID', result.userId], ['IP hint', result.ip], ['Timestamp', result.timestamp], ['Country / ASN', `${result.country || 'not recorded'} / ${result.asn || 'not recorded'}`]];
         fields.forEach(([key, value]) => { const line = document.createElement('div'); const label = document.createElement('label'); label.textContent = key; const valueNode = document.createElement('div'); valueNode.textContent = value || '—'; valueNode.className = 'key-value'; line.append(label, valueNode); resultNode.append(line); }); resultNode.classList.remove('hidden');
       } catch (error) { showNotice(notice, error.message, 'error'); }
+    });
+    function renderHealth(health) {
+      const scoreEl = $('#health-score'); const gradeEl = $('#health-grade'); const fixesEl = $('#health-fixes');
+      if (!scoreEl || !health) return;
+      scoreEl.textContent = `${Number(health.score || 0)} / ${Number(health.maxScore || 100)}`;
+      if (gradeEl) gradeEl.textContent = `Grade ${health.grade || '—'}`;
+      if (fixesEl) {
+        const missing = Array.isArray(health.missing) ? health.missing : [];
+        fixesEl.textContent = missing.length ? missing.map((item) => `• ${item.label}: ${item.fix}`).join('\n') : 'All core security posture checks are active.';
+      }
+    }
+    function renderStories(stories) {
+      const list = $('#attack-stories'); const count = $('#story-count');
+      if (!list) return;
+      const items = Array.isArray(stories) ? stories : [];
+      if (count) count.textContent = `${items.length} ${items.length === 1 ? 'story' : 'stories'}`;
+      list.textContent = items.length ? items.map((item) => `• ${item.story}`).join('\n') : 'No recent attacks to narrate.';
+    }
+    $('#panic-mode-btn')?.addEventListener('click', async () => {
+      const notice = $('#panic-notice'); const enabling = $('#panic-status')?.textContent !== 'PANIC ACTIVE';
+      try {
+        const stepUp = await promptStepUp(enabling ? 'activate emergency Panic Mode' : 'disable Panic Mode');
+        if (!stepUp) { showNotice(notice, 'Panic mode change canceled.', 'info'); return; }
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'panic-mode', enabled: enabling, ...stepUp }) });
+        syncPolicy(result.policy || {});
+        showNotice(notice, enabling ? 'Panic Mode activated and audited.' : 'Panic Mode disabled and restored.', 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+    });
+    document.querySelectorAll('.preset-btn').forEach((btn) => btn.addEventListener('click', async () => {
+      const presetId = btn.dataset.preset; const notice = $('#panic-notice');
+      try {
+        const stepUp = await promptStepUp(`apply the ${presetId} security preset`);
+        if (!stepUp) { showNotice(notice, 'Preset canceled.', 'info'); return; }
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'apply-preset', presetId, ...stepUp }) });
+        syncPolicy(result.policy || {});
+        showNotice(notice, `Applied ${presetId} preset and recorded audit entry.`, 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+    }));
+    $('#verify-setup-btn')?.addEventListener('click', async () => {
+      const notice = $('#setup-verify-notice');
+      try {
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'verify-setup' }) });
+        const summary = (result.checks || []).map((c) => `${c.passed ? 'OK' : 'ACTION'}: ${c.label}`).join(' · ');
+        showNotice(notice, summary || 'Setup verification complete.', 'success');
+        if (result.health) renderHealth(result.health);
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+    });
+    const lockLearningBtn = $('#lock-learning-btn');
+      lockLearningBtn?.addEventListener('click', async () => {
+        const notice = $('#setup-verify-notice');
+        const stepUp = await promptStepUp('lock learned security policy into ENFORCE mode');
+        if (!stepUp) return;
+        lockLearningBtn.disabled = true;
+        try {
+          const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'lock-learning', ...stepUp }) });
+          syncPolicy(result.policy || {});
+          const preview = result.impactPreview || {};
+          showNotice(notice, `Learned policy locked in ENFORCE mode (${preview.observedRoutesCount ?? 0} observed routes, ${preview.recordedThreatEvents ?? 0} recorded threat events).`, 'success');
+        } catch (error) { showNotice(notice, error.message, 'error'); }
+        finally { lockLearningBtn.disabled = false; }
+      });
+
+      const lockShadowBtn = $('#lock-shadow-route-btn');
+      lockShadowBtn?.addEventListener('click', async () => {
+        const input = $('#shadow-route-input');
+        const notice = $('#shadow-route-notice');
+        const route = String(input?.value || '').trim();
+        if (!route) { showNotice(notice, 'Enter a route path to lock (for example POST /api/v1/old-debug).', 'error'); return; }
+        const stepUp = await promptStepUp(`lock shadow route ${route}`);
+        if (!stepUp) return;
+        lockShadowBtn.disabled = true;
+        try {
+          const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'lock-shadow-route', route, ...stepUp }) });
+          if (input) input.value = '';
+          showNotice(notice, `Locked ${result.route} (${(result.lockedShadowRoutes || []).length} locked routes active).`, 'success');
+        } catch (error) { showNotice(notice, error.message, 'error'); }
+        finally { lockShadowBtn.disabled = false; }
+      });
+
+    $('#download-compliance-report')?.addEventListener('click', async () => {
+      const notice = $('#setup-verify-notice');
+      try {
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'compliance-report' }) });
+        const blob = new Blob([result.html || ''], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a'); link.href = url; link.download = result.filename || 'arixshield-security-report.html';
+        document.body.append(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showNotice(notice, 'Security posture report downloaded.', 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+    });
+    $('#run-red-team-btn')?.addEventListener('click', async () => {
+      const btn = $('#run-red-team-btn'); const notice = $('#red-team-notice');
+      if (btn) btn.disabled = true;
+      try {
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'run-red-team-pulse' }) });
+        const p = result.pulse || {};
+        if ($('#red-team-status')) $('#red-team-status').textContent = p.passed ? 'VERIFIED' : 'DRIFT ALERT';
+        if ($('#red-team-summary')) $('#red-team-summary').textContent = `${p.passed ? 'PASS' : 'DRIFT'} · Attacks blocked: ${p.attackBlockRate ?? 100}% · Benign false positives: ${p.benignFalsePositiveRate ?? 0}% · Checked: ${p.checkedAt || ''}`;
+        showNotice(notice, p.passed ? 'Self-red-team pulse passed (100% attacks blocked, 0% benign false positives).' : 'Drift detected! Inspect failed checks immediately.', p.passed ? 'success' : 'error');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+      finally { if (btn) btn.disabled = false; }
+    });
+    $('#phoenix-toggle-btn')?.addEventListener('click', async () => {
+      const btn = $('#phoenix-toggle-btn'); const notice = $('#phoenix-notice');
+      const currentlyActive = btn?.dataset.active === '1';
+      const action = currentlyActive ? 'clear-phoenix' : 'trigger-phoenix';
+      const stepUp = await promptStepUp(currentlyActive ? 'clear Phoenix Mode' : 'trigger Phoenix Mode and rotate Key Epoch');
+      if (!stepUp) return;
+      if (btn) btn.disabled = true;
+      try {
+        const result = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action, ...stepUp }) });
+        if ($('#phoenix-epoch')) $('#phoenix-epoch').textContent = `Key Epoch: ${result.keyEpoch || 1}`;
+        if ($('#phoenix-status')) $('#phoenix-status').textContent = result.phoenixMode ? 'PHOENIX ACTIVE' : 'STANDBY';
+        if (btn) { btn.textContent = result.phoenixMode ? 'Clear Phoenix Mode' : 'Trigger Phoenix Mode'; btn.dataset.active = result.phoenixMode ? '1' : '0'; }
+        showNotice(notice, result.phoenixMode ? `Phoenix Mode active (Key Epoch ${result.keyEpoch}). Forced step-up enforced on admin/payout/export.` : 'Phoenix Mode cleared and recorded in audit chain.', 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+      finally { if (btn) btn.disabled = false; }
     });
     $('#logout')?.addEventListener('click', async () => { try { await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify({ action: 'logout' }) }); } finally { location.href = '/'; } });
   }

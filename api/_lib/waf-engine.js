@@ -1,3 +1,4 @@
+import { isNonPaymentIdentifierKey } from './dlp.js';
 const DEFAULT_MAX_BODY_BYTES = 32768;
 const ABSOLUTE_MAX_BODY_BYTES = 262144;
 const DEFAULT_MAX_LEAF_BYTES = 4096;
@@ -59,7 +60,11 @@ const OPAQUE_FIELD_LIMITS = new Map([
   ['token', 4096], ['signature', 4096], ['codeverifier', 4096], ['powtoken', 8192],
   ['clearancejwe', 32768], ['hash', 512], ['passwordhash', 512], ['totpsecret', 256]
 ]);
-const DEFAULT_RICH_TEXT_FIELDS = new Set(['content', 'prompt', 'message', 'bio', 'comment', 'markdown', 'description', 'notes', 'text']);
+const DEFAULT_RICH_TEXT_FIELDS = new Set(['content', 'prompt', 'message', 'bio', 'comment', 'commenttext', 'markdown', 'description', 'notes', 'text', 'review', 'reviewtext', 'review_text', 'reviewbody', 'feedback', 'address', 'supportnote', 'support_note', 'companyname', 'company_name', 'summary', 'title', 'subject', 'body', 'doc', 'docs', 'document', 'article', 'post', 'code', 'snippet', 'handbook', 'wiki', 'readme', 'guide', 'tutorial', 'ticket', 'message_body', 'text_content']);
+const DEFAULT_RICH_TEXT_MAX_LEAF_BYTES = 262144;
+const DEFAULT_SAFE_ARRAY_QUERY_FIELDS = new Set(['tag', 'tags', 'category', 'categories', 'color', 'colors', 'size', 'sizes', 'brand', 'brands', 'filter', 'filters', 'status', 'type', 'types', 'sort', 'field', 'fields', 'include', 'exclude', 'label', 'labels', 'genre', 'genres', 'facet', 'facets', 'attr', 'attrs', 'option', 'options']);
+const SECURITY_SENSITIVE_QUERY_KEYS = new Set(['id', 'userid', 'user_id', 'tenant', 'tenantid', 'tenant_id', 'orgid', 'org_id', 'projectid', 'project_id', 'role', 'roles', 'scope', 'permission', 'amount', 'price', 'total', 'currency', 'discount', 'coupon', 'redirect', 'redirect_uri', 'redirecturl', 'next', 'return_to', 'callback', 'token', 'access_token', 'code', 'state', 'nonce', 'sig', 'signature', 'email', 'username', 'password', 'action', 'method', 'admin', 'isadmin', 'owner', 'account', 'accountid']);
+const ACTIVE_SSTI_RCE_PATTERN = /(?:__class__|__mro__|__subclasses__|__globals__|__builtins__|__import__|cycler|joiner|lipsum|namespace|child_process|mainModule|Runtime\.getRuntime|\bexec\s*\(|\beval\s*\(|\bpopen\b)/i;
 
 // SSRF is a destination/use-context issue, not a substring issue. Only fields
 // that carry a server-side destination are evaluated by the SSRF detector;
@@ -346,25 +351,37 @@ function inspectStructure(value, options, state, path = '$', depth = 0, add) {
       return; // Keep SQL grammar opaque; non-SQL exploit checks still apply.
     }
     if (typeof value === 'string') {
+      const richTextFields = new Set(DEFAULT_RICH_TEXT_FIELDS);
+      if (Array.isArray(options.allowedRichTextFields)) for (const name of options.allowedRichTextFields) richTextFields.add(String(name).toLowerCase());
+      const richText = richTextFields.has(fieldName);
       const bytes = Buffer.byteLength(value, 'utf8');
       const allowedLong = Array.isArray(options.allowedLongFields) && options.allowedLongFields.some((name) => path === name || path.endsWith(`.${name}`));
-      if (bytes > options.maxLeafBytes && !allowedLong) add('BODY_LEAF_SIZE', 'PROTOCOL', 'high', `String leaf at ${path.slice(0, 80)} exceeds ${options.maxLeafBytes} bytes.`);
+      const effectiveLeafLimit = richText ? Math.max(options.maxLeafBytes, options.maxRichTextLeafBytes || DEFAULT_RICH_TEXT_MAX_LEAF_BYTES) : options.maxLeafBytes;
+      if (bytes > effectiveLeafLimit && !allowedLong) add('BODY_LEAF_SIZE', 'PROTOCOL', 'high', `String leaf at ${path.slice(0, 80)} exceeds ${effectiveLeafLimit} bytes.`);
+      const filterRichTextFinding = (finding, sourceText) => {
+        if (!richText) return true;
+        // In non-executed prose/documentation fields, allow benign template examples (e.g. {{config.region}})
+        // unless active RCE/gadget chains are present, and leave prompt-injection scoring to ai-guard.
+        if (finding.id === 'SSTI_TEMPLATE' && !ACTIVE_SSTI_RCE_PATTERN.test(sourceText)) return false;
+        if (finding.id === 'PROMPT_INJECTION') return false;
+        return true;
+      };
       // Raw scan is required for byte signatures that canonicalization may
       // normalize away (for example NUL/control bytes in serialization headers).
-      for (const finding of scanNonSqlTextInChunks(value)) add(finding.id, finding.category, finding.severity, `${finding.detail} Field: ${path.slice(0, 80)}.`);
+      for (const finding of scanNonSqlTextInChunks(value)) {
+        if (filterRichTextFinding(finding, value)) add(finding.id, finding.category, finding.severity, `${finding.detail} Field: ${path.slice(0, 80)}.`);
+      }
       const canonical = canonicalizeSecurityText(value);
       if (canonical.excessiveEncoding) add('NESTED_ENCODING', 'PROTOCOL', 'high', `Repeated encoding did not reach a canonical form at ${path.slice(0, 80)}.`);
       const text = canonical.value;
       if (isSsrfDestinationField(path)) addSsrfDestinationFinding(text, add, `Destination field: ${path.slice(0, 80)}.`);
-      const richTextFields = new Set(DEFAULT_RICH_TEXT_FIELDS);
-      if (Array.isArray(options.allowedRichTextFields)) for (const name of options.allowedRichTextFields) richTextFields.add(String(name).toLowerCase());
-      const richText = richTextFields.has(fieldName);
       // A prose/code field is not SQL to be executed: do not treat SQL comment
-      // tokens or tutorial grammar as an injection. Non-SQL exploit checks keep
-      // their real severity in every field (including rich text). Scan each text
-      // leaf once; the chunk scanner preserves boundary-spanning matches.
+      // tokens or tutorial grammar as an injection. Scan each text leaf once;
+      // the chunk scanner preserves boundary-spanning matches.
       const nonSql = scanNonSqlTextInChunks(text);
-      for (const finding of nonSql) add(finding.id, finding.category, finding.severity, `${finding.detail} Field: ${path.slice(0, 80)}.`);
+      for (const finding of nonSql) {
+        if (filterRichTextFinding(finding, text)) add(finding.id, finding.category, finding.severity, `${finding.detail} Field: ${path.slice(0, 80)}.`);
+      }
       if (!richText) {
         const scan = scanTextInChunks(text, grammarFindings);
         for (const finding of scan) add(finding.id, finding.category, finding.severity, `${finding.detail} Field: ${path.slice(0, 60)}.`);
@@ -378,10 +395,15 @@ function inspectStructure(value, options, state, path = '$', depth = 0, add) {
     for (let index = 0; index < value.length && !state.tooDeep && !state.tooMany; index++) inspectStructure(value[index], options, state, `${path}[${index}]`, depth + 1, add);
     return;
   }
+  const SAFE_SCHEMA_DOLLAR_KEYS = new Set(['$schema', '$id', '$ref', '$defs', '$comment', '$vocabulary', '$anchor', '$dynamicRef', '$dynamicAnchor']);
+  const allowDotted = options.allowDottedKeys === true || (Array.isArray(options.allowedDottedFields) && options.allowedDottedFields.length > 0);
   for (const key of Object.keys(value)) {
     const lower = key.toLowerCase();
-    if (key.startsWith('$')) add('NOSQL_OPERATOR', 'NOSQL_INJECTION', 'high', `NoSQL operator key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
-    if (key.includes('.')) add('DOTTED_OBJECT_KEY', 'NOSQL_INJECTION', 'high', `Dotted object key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
+    if (key.startsWith('$') && !SAFE_SCHEMA_DOLLAR_KEYS.has(key)) add('NOSQL_OPERATOR', 'NOSQL_INJECTION', 'high', `NoSQL operator key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
+    const isSafeDottedKey = options.allowSafeDottedKeys === true && /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(key) && !/(?:^|\.)(?:__proto__|constructor|prototype|\$)/i.test(key);
+    const dottedAllowed = options.allowDottedKeys === true || isSafeDottedKey || (Array.isArray(options.allowedDottedFields) && options.allowedDottedFields.includes(key));
+    if (key.includes('.') && !dottedAllowed) add('DOTTED_OBJECT_KEY', 'NOSQL_INJECTION', 'high', `Dotted object key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
+    if (allowDotted && key.includes('.') && /(?:^|\.)(?:__proto__|constructor|prototype|\$)/i.test(key)) add('PROTOTYPE_POLLUTION', 'PROTOTYPE_POLLUTION', 'critical', `Unsafe dotted key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
     if (['__proto__', 'constructor', 'prototype'].includes(lower)) add('PROTOTYPE_POLLUTION', 'PROTOTYPE_POLLUTION', 'critical', `Prototype-pollution key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
     if (OPAQUE_FIELD_LIMITS.has(lower) && (value[key] === null || typeof value[key] !== 'string')) add('OPAQUE_FIELD_TYPE', 'PROTOCOL', 'high', `Opaque security field at ${path.slice(0, 60)}.${key.slice(0, 60)} must be a string.`);
     inspectStructure(value[key], options, state, `${path}.${key}`, depth + 1, add);
@@ -641,7 +663,7 @@ function uploadFindings(contentType, rawBody, add) {
   if (type === 'application/octet-stream' && bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) add('UPLOAD_EXECUTABLE_SIGNATURE', 'UPLOAD', 'critical', 'Windows executable content is not accepted as an untyped binary upload.');
 }
 
-export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHeaders = null, httpVersion = '', body = null, rawBody = null, contentLength = 0, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, maxLeafBytes = DEFAULT_MAX_LEAF_BYTES, allowedLongFields = [], allowedQueryArrayFields = [], production = process.env.NODE_ENV === 'production' } = {}) {
+export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHeaders = null, httpVersion = '', body = null, rawBody = null, contentLength = 0, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, maxLeafBytes = DEFAULT_MAX_LEAF_BYTES, maxRichTextLeafBytes = DEFAULT_RICH_TEXT_MAX_LEAF_BYTES, allowedLongFields = [], allowedQueryArrayFields = [], allowBenignRepeatedQueryKeys = false, allowDottedKeys = false, allowSafeDottedKeys = false, allowedDottedFields = [], allowedRichTextFields = [], routeExceptions = [], production = process.env.NODE_ENV === 'production' } = {}) {
   const findings = [];
   const seen = new Set();
   const add = (id, category, severity, detail) => {
@@ -671,7 +693,12 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   const bodyText = safeStringify(body);
   const bytes = rawBody ? (rawBody.byteLength ?? rawBody.length ?? 0) : Buffer.byteLength(bodyText === 'null' ? '' : bodyText, 'utf8');
   const declaredBytes = Number(contentLength) || 0;
-  const configuredMax = Math.max(1024, Math.min(ABSOLUTE_MAX_BODY_BYTES, Number(maxBodyBytes) || DEFAULT_MAX_BODY_BYTES));
+  const hasRichTextPayload = Boolean(
+    body && typeof body === 'object' && !Array.isArray(body) && !ArrayBuffer.isView(body) &&
+    Object.keys(body).some((k) => DEFAULT_RICH_TEXT_FIELDS.has(String(k).toLowerCase()))
+  );
+  const effectiveMaxBodyInput = (maxBodyBytes === DEFAULT_MAX_BODY_BYTES && hasRichTextPayload) ? ABSOLUTE_MAX_BODY_BYTES : maxBodyBytes;
+  const configuredMax = Math.max(1024, Math.min(ABSOLUTE_MAX_BODY_BYTES, Number(effectiveMaxBodyInput) || DEFAULT_MAX_BODY_BYTES));
   if (declaredBytes > configuredMax || bytes > configuredMax) add('BODY_SIZE', 'PROTOCOL', 'high', `Request body exceeds the configured ${configuredMax}-byte inspection limit.`);
   if (normalizedHeaders['x-http-method-override'] || normalizedHeaders['x-method-override']) add('METHOD_OVERRIDE', 'PROTOCOL', 'medium', 'HTTP method override headers are not accepted by default.');
   if (/\0|%00/i.test(String(url))) add('NULL_BYTE', 'PROTOCOL', 'high', 'Null byte detected in request URL.');
@@ -716,8 +743,12 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
       }
     }
     for (const finding of grammarFindings(urlText.value + '\n' + headerText)) add(finding.id, finding.category, finding.severity, finding.detail);
-    const arrayFields = new Set((Array.isArray(allowedQueryArrayFields) ? allowedQueryArrayFields : []).map((name) => String(name).toLowerCase()));
-    for (const [key, count] of params) if (count > 1 && !arrayFields.has(String(key).toLowerCase())) add('HTTP_PARAMETER_POLLUTION', 'PROTOCOL', 'high', `Duplicate query parameter '${key}' is not allowed without an array schema.`);
+    const arrayFields = new Set([...DEFAULT_SAFE_ARRAY_QUERY_FIELDS, ...(Array.isArray(allowedQueryArrayFields) ? allowedQueryArrayFields : []).map((name) => String(name).toLowerCase())]);
+    for (const [key, count] of params) {
+      const lowerKey = String(key).toLowerCase();
+      const allowedByPolicy = arrayFields.has(lowerKey) || (allowBenignRepeatedQueryKeys === true && !SECURITY_SENSITIVE_QUERY_KEYS.has(lowerKey));
+      if (count > 1 && !allowedByPolicy) add('HTTP_PARAMETER_POLLUTION', 'PROTOCOL', 'high', `Duplicate query parameter '${key}' is not allowed without an array schema.`);
+    }
   } catch { /* Invalid URLs were reported above. */ }
   const rawJson = typeof rawBody === 'string' ? rawBody : rawBody && /application\/(?:[^;]+\+)?json/i.test(contentType) ? new TextDecoder().decode(rawBody) : (typeof body === 'string' && /application\/(?:[^;]+\+)?json/i.test(contentType) ? body : null);
   if (rawJson) {
@@ -729,7 +760,11 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   }
   if (body !== null && (typeof body === 'number' || (typeof body === 'object' && !ArrayBuffer.isView(body)))) {
     const state = { nodes: 0, tooDeep: false, tooMany: false };
-    inspectStructure(body, { maxLeafBytes: Math.max(128, Math.min(65536, Number(maxLeafBytes) || DEFAULT_MAX_LEAF_BYTES)), allowedLongFields }, state, '$', 0, add);
+    const matchedException = Array.isArray(routeExceptions) ? routeExceptions.find((ex) => ex && (!ex.method || String(ex.method).toUpperCase() === String(method).toUpperCase()) && (!ex.path || String(url).split('?')[0] === ex.path)) : null;
+    const mergedLong = [...(allowedLongFields || []), ...(matchedException?.allowedLongFields || [])];
+    const mergedDotted = [...(allowedDottedFields || []), ...(matchedException?.allowedDottedFields || [])];
+    const mergedRichText = [...(allowedRichTextFields || []), ...(matchedException?.allowedRichTextFields || [])];
+    inspectStructure(body, { maxLeafBytes: Math.max(128, Math.min(65536, Number(matchedException?.maxLeafBytes || maxLeafBytes) || DEFAULT_MAX_LEAF_BYTES)), maxRichTextLeafBytes: Math.max(4096, Math.min(262144, Number(matchedException?.maxRichTextLeafBytes || maxRichTextLeafBytes) || DEFAULT_RICH_TEXT_MAX_LEAF_BYTES)), allowedLongFields: mergedLong, allowDottedKeys: allowDottedKeys || matchedException?.allowDottedKeys === true, allowSafeDottedKeys: allowSafeDottedKeys || matchedException?.allowSafeDottedKeys === true, allowedDottedFields: mergedDotted, allowedRichTextFields: mergedRichText }, state, '$', 0, add);
     if (state.tooDeep) add('JSON_DEPTH', 'PROTOCOL', 'high', `JSON nesting exceeds ${MAX_NESTING_DEPTH} levels.`);
     if (state.tooMany) add('JSON_NODES', 'PROTOCOL', 'high', `JSON object exceeds ${MAX_NODES} nodes.`);
   } else if (typeof body === 'string' && body !== '') {
@@ -834,7 +869,22 @@ function isLuhnCandidate(value) {
 }
 export function redactSensitiveText(input) {
   let output = String(input); const detected = [];
-  for (const item of SECRET_PATTERNS) output = output.replace(item.regex, (match) => { if (item.type !== 'CARD_CANDIDATE' || isLuhnCandidate(match)) { detected.push(item.type); return `[REDACTED_${item.type}]`; } return match; });
+  for (const item of SECRET_PATTERNS) {
+    output = output.replace(item.regex, (match, offset, fullStr) => {
+      if (item.type === 'CARD_CANDIDATE') {
+        const digits = match.replace(/\D/g, '');
+        // Require realistic IIN prefix + Luhn check
+        if (!/^(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|2(?:2[2-9]|[3-6]\d|7[01])\d{12}|3[47]\d{13}|6(?:011|5\d{2})\d{12}|(?:60|65|81|82)\d{14})$/.test(digits)) return match;
+        if (!isLuhnCandidate(digits)) return match;
+        // Field-aware check: preserve trackingId, orderId, shipmentId, invoiceNumber, awb, etc.
+        const prefixWindow = String(fullStr).slice(Math.max(0, offset - 48), offset);
+        const keyMatch = /["']?([A-Za-z0-9_-]{2,32})["']?\s*[:=]\s*["']?$/.exec(prefixWindow);
+        if (keyMatch && isNonPaymentIdentifierKey(keyMatch[1])) return match;
+      }
+      detected.push(item.type);
+      return `[REDACTED_${item.type}]`;
+    });
+  }
   return { text: output, detected: [...new Set(detected)] };
 }
 export function getDataBytes(value) { return new TextEncoder().encode(safeStringify(value)).length; }

@@ -1,3 +1,7 @@
+import { createAntibodyEngine, createSurgicalQuarantineEngine, createElasticBreathingShield, createZeroRedisPreFilter } from '../api/_lib/adaptive-defense.js';
+import { verifyInboundWebhook } from '../api/_lib/surface-guards.js';
+import { scanAndRedactPayload, scanAndRedactText } from '../api/_lib/dlp.js';
+import { acquireIdempotencyLock } from '../api/_lib/idempotency.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { sanitizeArixIdentity } from './identity.js';
 import { runWithArixContext, hasScopedDataReceipt } from './context.js';
@@ -8,7 +12,7 @@ if (process.env.ARIX_PROCESS_EGRESS_FIREWALL === 'true') installProcessEgressFir
 import { trustedClientIp } from '../api/_lib/http.js';
 import { buildLocalQuotaDimensions, localNetworkPrefix, processLocalQuotaStore } from './local-rate-limit.js';
 import { inspectRequest, redactSensitiveText } from '../api/_lib/waf-engine.js';
-import { authorizeRequest, filterReadFields, filterWriteFields, normalizeSecurityPath, scopeQuery } from '../api/_lib/authorization.js';
+import { authorizeRequest, filterReadFields, filterWriteFields, normalizeSecurityPath, scopeQuery, createSaasAuthorizationPreset } from '../api/_lib/authorization.js';
 import { validateOpenApiRequest } from '../api/_lib/schema.js';
 import { rewriteCapabilityRequest, verifySignedToken, verifyRequestDpopProof, sha256Hex, createSignedToken } from '../api/_lib/crypto-trap.js';
 import { formatIpPrefix } from '../api/_lib/cidr.js';
@@ -19,7 +23,7 @@ import { validatePayloadSchema, isOpenApiOperation } from '../api/_lib/schema.js
 import { watermarkPayloadWithMarker, spliceCanaryRow, getChameleonRowIdentifier } from '../api/_lib/watermark.js';
 import { findOwnershipMismatch, sealResourceIdsInPayload } from '../api/_lib/crypto-trap.js';
 
-const quotaLeases = new Map(); const policyCache = new Map(); const securitySnapshotCache = new Map(); const reputationCache = new Map(); const keyEpochCache = new Map();
+const quotaLeases = new Map(); const policyCache = new Map(); const lkgPolicyCache = new Map(); const LKG_POLICY_TTL_MS = 300_000; const securitySnapshotCache = new Map(); const reputationCache = new Map(); const keyEpochCache = new Map();
 const DATA_CENTER_ASNS = new Set(['16509', '14618', '14061', '63949', '16276', '24940', '20473', '9009']);
 
 async function remotePolicy(endpoint, serverKey) {
@@ -100,7 +104,7 @@ function getGeoHints(req) {
 function requestHeader(req, name) { return req.headers?.[name] ?? req.headers?.[name.toLowerCase()]; }
 function safeHeaders(headers) { const result = {}; for (const name of ['accept', 'content-type', 'user-agent', 'x-request-id']) if (headers?.[name] !== undefined) result[name] = String(headers[name]).slice(0, 180); return result; }
 
-export function installScopedResponseReceiptGate(res) {
+export function installScopedResponseReceiptGate(res, { maxBufferedBytes: configuredMaxBytes = 32 * 1024 * 1024, mode: gateMode = 'enforce', onMissingReceipt = null, route = '' } = {}) {
   if (!res || typeof res.end !== 'function' || res.__arixScopedReceiptGate) return;
   Object.defineProperty(res, '__arixScopedReceiptGate', { value: true });
   const originalEnd = res.end;
@@ -108,7 +112,8 @@ export function installScopedResponseReceiptGate(res) {
   const originalWriteHead = typeof res.writeHead === 'function' ? res.writeHead : null;
   const originalFlushHeaders = typeof res.flushHeaders === 'function' ? res.flushHeaders : null;
   const queued = [];
-  const maxBufferedBytes = 4 * 1024 * 1024;
+  const maxBufferedBytes = Math.max(4 * 1024 * 1024, Math.min(256 * 1024 * 1024, Number(configuredMaxBytes) || 32 * 1024 * 1024));
+  const receiptPresent = () => hasScopedDataReceipt() || res.__arixScopedReceiptRecorded === true;
   let bufferedBytes = 0;
   let pendingHead = null;
   let flushed = false;
@@ -182,7 +187,7 @@ export function installScopedResponseReceiptGate(res) {
   }
   if (originalFlushHeaders) {
     res.flushHeaders = function arixScopedDeferredFlushHeaders() {
-      if (isProtectedJson() && !hasScopedDataReceipt()) return res;
+      if (isProtectedJson() && !receiptPresent()) return res;
       flushHead();
       return originalFlushHeaders.call(res);
     };
@@ -190,7 +195,7 @@ export function installScopedResponseReceiptGate(res) {
   if (originalWrite) {
     res.write = function arixScopedGuardedWrite(chunk, encoding, callback) {
       if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
-      if (!flushed && isProtectedJson()) {
+      if (!flushed && isProtectedJson() && !receiptPresent()) {
         queueChunk(chunk, encoding, callback);
         return !overflow;
       }
@@ -203,8 +208,22 @@ export function installScopedResponseReceiptGate(res) {
     if (typeof chunk === 'function') { callback = chunk; chunk = undefined; encoding = undefined; }
     else if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
     if (!flushed && isProtectedJson()) {
+      if (receiptPresent()) {
+        flushHead();
+        flushQueued();
+        return originalEnd.call(res, chunk, encoding, callback);
+      }
       queueChunk(chunk, encoding, null);
-      if (!hasScopedDataReceipt() || overflow) return reject(callback);
+      if (!receiptPresent() || overflow) {
+        if (gateMode === 'observe' && !overflow) {
+          try { res.setHeader?.('X-Arix-Receipt-Gate', 'observe-missing-receipt'); } catch {}
+          if (typeof onMissingReceipt === 'function') { try { onMissingReceipt({ route, at: new Date().toISOString() }); } catch {} }
+          flushHead();
+          flushQueued();
+          return originalEnd.call(res, undefined, callback);
+        }
+        return reject(callback);
+      }
       flushHead();
       flushQueued();
       return originalEnd.call(res, undefined, callback);
@@ -262,7 +281,9 @@ export function createArixShield(options = {}) {
     if (userId) securityActor = `user:${userId}`;
     authContext = { ...authContext, userId, tenantId, projectId: authContext.projectId || tenantId };
     const authorizationConfig = options.authorization || {};
-    const authz = await authorizeRequest({ method, pathname, routes: authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes, context: authContext, defaultDenyMutations: authorizationConfig.defaultDenyMutations === true || options.mutationTripwire === true, requireScopedPrecheck: options.mutationTripwire === true, preCheck: authorizationConfig.preCheck || options.authorizationPreCheck, request: req });
+    const configuredAuthRoutes = authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes;
+    const prodDefaultDeny = process.env.NODE_ENV === 'production' && Array.isArray(configuredAuthRoutes) && configuredAuthRoutes.length > 0 && authorizationConfig.defaultDenyMutations !== false;
+    const authz = await authorizeRequest({ method, pathname, routes: configuredAuthRoutes, context: authContext, defaultDenyMutations: authorizationConfig.defaultDenyMutations === true || options.mutationTripwire === true || prodDefaultDeny, requireScopedPrecheck: options.mutationTripwire === true, preCheck: authorizationConfig.preCheck || options.authorizationPreCheck, request: req });
     if (!authz.allowed) return sendDecision(res, 403, { error: `Request authorization denied (${authz.reason || 'POLICY'}).` });
     const roles = authz.context?.roles || (Array.isArray(authContext.roles) ? authContext.roles : authContext.role ? [authContext.role] : []);
 
@@ -299,7 +320,7 @@ export function createArixShield(options = {}) {
       if (!pathname) return sendDecision(res, 403, { error: 'Invalid resource path.' });
       try { req.query = Object.fromEntries(new URLSearchParams(url.split('?')[1] || '')); } catch { return sendDecision(res, 400, { error: 'Invalid query parameters.' }); }
     }
-    const inspection = inspectRequest({ method, url, headers: req.headers, rawHeaders: req.rawHeaders, httpVersion: req.httpVersion, body: workingBody, rawBody: rawBody || bodyBytes, contentLength: req.headers?.['content-length'], maxBodyBytes, maxLeafBytes: options.maxLeafBytes ?? 4096, allowedLongFields: options.allowedLongFields ?? [], allowedQueryArrayFields: arrayFields, production: process.env.NODE_ENV === 'production' });
+    const inspection = inspectRequest({ method, url, headers: req.headers, rawHeaders: req.rawHeaders, httpVersion: req.httpVersion, body: workingBody, rawBody: rawBody || bodyBytes, contentLength: req.headers?.['content-length'], maxBodyBytes, maxLeafBytes: options.maxLeafBytes ?? 4096, maxRichTextLeafBytes: options.maxRichTextLeafBytes ?? 262144, allowSafeDottedKeys: options.allowSafeDottedKeys === true, allowedLongFields: options.allowedLongFields ?? [], allowedQueryArrayFields: arrayFields, production: process.env.NODE_ENV === 'production' });
     if (inspection.findings.some((item) => ['HTTP_SMUGGLING_HEADERS', 'HTTP_HEADER_INJECTION', 'HTTP2_CONNECTION_SPECIFIC_HEADER', 'DUPLICATE_HEADER', 'JSON_DUPLICATE_KEY', 'HTTP_PARAMETER_POLLUTION', 'URL_PATH_NORMALIZATION', 'JSON_MALFORMED', 'XML_DTD_XXE'].includes(item.id))) return sendDecision(res, 400, { error: 'Request parser consistency check failed.' });
     if (options.strictOpenApi === true && options.openapiDocument) {
       const valid = validateOpenApiRequest(options.openapiDocument, { method, url, headers: req.headers, body: workingBody });
@@ -310,8 +331,31 @@ export function createArixShield(options = {}) {
     if (cachedUntil > Date.now()) return sendDecision(res, 429, { error: 'Request temporarily rate-limited by ArixShield.', retryAfterMs: cachedUntil - Date.now() });
     if (cachedUntil) localBlockCache.delete(cacheKey);
     let policy = { mode, rateLimitPerMinute: limit, blockDatacenterAsn: false, threatFeedEnabled: true };
-    try { policy = { ...policy, ...(await remotePolicy(endpoint, serverKey) ?? {}) }; }
-    catch (error) { options.onTelemetryError?.(error); if (options.failClosedPolicy !== false) return sendDecision(res, 503, { error: 'ArixShield policy service is unavailable.' }); }
+    let policyDegraded = false;
+    const lkgKey = endpoint ? `${endpoint}:${String(serverKey || '').slice(-10)}` : '';
+    try {
+      const fetched = await remotePolicy(endpoint, serverKey);
+      if (fetched && lkgKey) {
+        lkgPolicyCache.set(lkgKey, { policy: fetched, expiresAt: Date.now() + LKG_POLICY_TTL_MS });
+      }
+      policy = { ...policy, ...(fetched ?? {}) };
+    }
+    catch (error) {
+      options.onTelemetryError?.(error);
+      const lkg = lkgKey ? lkgPolicyCache.get(lkgKey) : null;
+      const hasValidLkg = Boolean(lkg && lkg.expiresAt > Date.now());
+      const safeReadMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+      if (hasValidLkg && options.failClosedPolicy !== true) {
+        policy = { ...policy, ...lkg.policy };
+        policyDegraded = true;
+        res.setHeader?.('X-Arix-Degraded-Mode', 'lkg-policy-cache');
+      } else {
+        const mustFailClosed = options.failClosedPolicy === true || (!safeReadMethod && options.failClosedPolicy !== false);
+        if (mustFailClosed) return sendDecision(res, 503, { error: 'ArixShield policy service is unavailable.' });
+        policyDegraded = true;
+        res.setHeader?.('X-Arix-Degraded-Mode', 'local-fallback');
+      }
+    }
 
     if (policy.deceptionEnabled !== false && isHoneypotPath(pathname, options.honeypotPaths)) {
       if (!endpoint || !serverKey) return sendDecision(res, 404, { error: 'Not found.' });
@@ -336,11 +380,12 @@ export function createArixShield(options = {}) {
         else if (flowState.complete) res.setHeader?.('X-Arix-Flow', '');
       }
     }
-    if (routeRequiresClearance(pathname, options.botProtection)) {
+    const clearanceActive = (options.botProtection?.enabled === true || (Boolean(endpoint) && options.botProtection !== false)) && routeRequiresClearance(pathname, options.botProtection);
+    if (clearanceActive) {
       const snapshot = securitySnapshotCache.get(`${endpoint}:${serverKey.slice(-10)}`);
-      const projectId = String(options.projectId || snapshot?.projectId || '');
+      const projectId = String(options.projectId || snapshot?.projectId || authContext.projectId || tenantId || (serverKey ? `prj_${hashHex(serverKey).slice(0, 16)}` : ''));
       const proto = String(req.headers?.['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim() === 'http' ? 'http' : 'https';
-      const host = String(req.headers?.host || '').replace(/[\r\n]/g, '');
+      const host = String(req.headers?.host || req.headers?.[':authority'] || req.hostname || 'localhost').replace(/[\r\n]/g, '');
       if (!projectId || !host) return sendDecision(res, 503, { error: 'ArixShield project identity or request host is unavailable.' });
       if (Number(req.headers?.['content-length'] || 0) > 0 && !rawBody) return sendDecision(res, 400, { error: 'Request-bound DPoP requires a raw-body parser hook (req.rawBody).'});
       const absoluteUrl = new URL(req.originalUrl || req.url || '/', `${proto}://${host}`).href;
@@ -394,9 +439,15 @@ export function createArixShield(options = {}) {
       networkLimit: Math.max(quotaLimit, Math.min(100000, Math.floor(Number(options.anonymousNetworkRateLimitPerMinute) || baseQuotaLimit * 10)))
     });
     let quota;
-    try { quota = useGlobalRateLimit ? await distributedTokenBucket({ endpoint, serverKey, scope: `${securityActor}:${method}:${pathname}`, algorithm: options.rateLimitAlgorithm ?? 'TOKEN_BUCKET', limit: quotaLimit, windowMs: options.rateLimitWindowMs ?? 60000, weight, dimensions }) : processLocalQuotaStore.consume(localDimensions, options.rateLimitWindowMs ?? 60000, weight); }
+    const isPriorityActor = Boolean(userId || dpopVerified);
+    try { quota = (useGlobalRateLimit && !policyDegraded) ? await distributedTokenBucket({ endpoint, serverKey, scope: `${securityActor}:${method}:${pathname}`, algorithm: options.rateLimitAlgorithm ?? 'TOKEN_BUCKET', limit: quotaLimit, windowMs: options.rateLimitWindowMs ?? 60000, weight, dimensions }) : processLocalQuotaStore.consume(localDimensions, options.rateLimitWindowMs ?? 60000, weight, Date.now(), { priority: isPriorityActor }); }
     catch (error) {
       options.onTelemetryError?.(error);
+      const safeReadMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+      if (safeReadMethod && options.failClosedQuota !== true && options.requireOutagePow !== true) {
+        res.setHeader?.('X-Arix-Degraded-Mode', 'local-fallback');
+        quota = processLocalQuotaStore.consume(localDimensions, options.rateLimitWindowMs ?? 60000, weight, Date.now(), { priority: isPriorityActor });
+      } else {
       const lowRiskRead = method === 'GET' && /\/(?:docs|catalog)(?:\/|$)/i.test(pathname);
       if (!lowRiskRead) return sendDecision(res, 503, { error: 'ArixShield distributed quota service is unavailable.' });
       const challenge = requestHeader(req, 'x-arix-outage-pow');
@@ -418,6 +469,7 @@ export function createArixShield(options = {}) {
         return sendDecision(res, 428, { error: 'Control plane unavailable; proof-of-work required.', challenge: issued });
       }
       quota = outageProof.quota;
+      }
     }
     const findings = [...inspection.findings];
     if (shadowCatalogEnabled && options.openapiDocument && !isOpenApiOperation(options.openapiDocument, method, pathname)) findings.push({ id: 'SHADOW_API_ROUTE', category: 'SHADOW_API', severity: 'medium', detail: `Observed route is not declared in the supplied OpenAPI document: ${method} ${pathname}`.slice(0, 180) });
@@ -470,7 +522,11 @@ export function createArixShield(options = {}) {
     req.arixContext = {
       userId, tenantId, roles,
       authorize: async (args = {}) => (await authorizeRequest({ method: args.method || method, pathname: args.pathname || pathname, routes: args.routes || authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes, context: authContext, defaultDenyMutations: options.mutationTripwire === true, requireScopedPrecheck: options.mutationTripwire === true, preCheck: args.preCheck || authorizationConfig.preCheck || options.authorizationPreCheck, request: req })).allowed,
-      scopeQuery: (query, args = {}) => scopeQuery(query, authContext, args)
+      scopeQuery: (query, args = {}) => {
+        const scoped = scopeQuery(query, authContext, args);
+        res.__arixScopedReceiptRecorded = true;
+        return scoped;
+      }
     };
     req.arixShieldQuota = { estimatedWeight: weight, limit: quotaLimit, baseLimit: baseQuotaLimit, trustMultiplier, remaining: quota.remaining, dimensions };
     res.setHeader?.('X-RateLimit-Limit', String(quotaLimit));
@@ -489,8 +545,16 @@ export function createArixShield(options = {}) {
       const event = { action: 'record-outcome', actorId: securityActor, userId: securityActor, ip: clientIp, path: pathname, method, status: res.statusCode, latencyMs: Date.now() - started, resourceCapabilityVerified, ...geo, safeHeaders: safeHeaders(req.headers), findings: findings.slice(0, 20) };
       serverAction(endpoint, serverKey, event, 2500).catch((error) => options.onTelemetryError?.(error));
     });
+    const scopedReceiptExempt = authz.rule?.authenticated === false || authz.rule?.public === true || authz.rule?.scopedReceiptExempt === true;
     return runWithArixContext({ userId: verifiedContextUserId, tenantId, roles, permissions: authz.context?.permissions || [], method, path: pathname }, () => {
-      if (options.requireScopedDataReceipt === true) installScopedResponseReceiptGate(res);
+      if (options.requireScopedDataReceipt === true && !scopedReceiptExempt) {
+        installScopedResponseReceiptGate(res, {
+          maxBufferedBytes: options.maxScopedResponseBytes,
+          mode: options.receiptGateMode === 'observe' ? 'observe' : 'enforce',
+          onMissingReceipt: options.onMissingReceipt || null,
+          route: pathname
+        });
+      }
       return next();
     });
   };
@@ -520,7 +584,7 @@ export async function watermarkResponseData(payload, context = {}, options = {})
 }
 export async function getArixPolicy({ endpoint, serverKey, fallback = {} } = {}) { try { return { ...fallback, ...(await remotePolicy(endpoint, serverKey) ?? {}) }; } catch { return fallback; } }
 export function redactResponseText(text) { return redactSensitiveText(text); }
-export { inspectRequest, redactSensitiveText, validatePayloadSchema, scopeQuery, arixSafeFetch };
+export { inspectRequest, redactSensitiveText, validatePayloadSchema, scopeQuery, arixSafeFetch, createSaasAuthorizationPreset };
 export { compileOpenApiRequestSchema } from '../api/_lib/schema.js';
 
 export { getArixContext, protectPrismaClient } from './context.js';
@@ -528,3 +592,126 @@ export { runWithArixContext };
 
 export { installProcessEgressFirewall } from './process-egress-firewall.js';
 export { withPostgresTenantTransaction, provisionPostgresTenantRls } from '../api/_lib/postgres-rls.js';
+
+
+const SENSITIVE_AUTO_ROUTE_PATTERN = /\/(?:login|signin|signup|register|checkout|pay|payment|otp|reset-password|admin|export|ai|chat)(?:\/|$)/i;
+
+/**
+ * 1-Line Universal Zero-Friction Wrapper for Express/Node apps.
+ * Automatically captures req.rawBody when absent, detects sensitive routes,
+ * enforces optional atomic double-submit idempotency locks, and runs outbound
+ * Response DLP to prevent accidental secret/card leaks.
+ */
+export function arixProtect(options = {}) {
+  const {
+    autoRawBody = true,
+    idempotency = false,
+    idempotencyTtlSeconds = 15,
+    responseDlp = true,
+    strictProductionDefaults = false,
+    preset = 'standard',
+    ...middlewareOptions
+  } = options;
+
+  const presetDefaults = preset === 'cms'
+    ? { maxBodyBytes: 262144, maxRichTextLeafBytes: 262144, allowSafeDottedKeys: true }
+    : {};
+
+  const defaultReceiptMode = (strictProductionDefaults && process.env.NODE_ENV === 'production') ? 'enforce' : 'observe';
+  const baseMiddleware = createArixShield({
+    ...presetDefaults,
+    receiptGateMode: defaultReceiptMode,
+    ...(strictProductionDefaults && process.env.NODE_ENV === 'production' ? { mutationTripwire: true } : {}),
+    ...middlewareOptions
+  });
+  const antibodyEngine = options.antibodyEngine || createAntibodyEngine();
+  const quarantineEngine = options.quarantineEngine || createSurgicalQuarantineEngine();
+  const breathingShield = options.breathingShield || createElasticBreathingShield();
+  const zeroRedisPreFilter = createZeroRedisPreFilter({ antibodyEngine, quarantineEngine });
+
+  return async function arixUniversalProtection(req, res, next) {
+    try {
+      if (autoRawBody && !Buffer.isBuffer(req.rawBody) && req.body !== undefined && req.body !== null) {
+        req.rawBody = Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body), 'utf8');
+      }
+
+      const method = String(req.method || 'GET').toUpperCase();
+      const pathname = String(req.url || '/').split('?')[0];
+      let lock = null;
+
+      // 1. Inbound Payment & SaaS Webhook Fortress (bypass WAF/bot checks ONLY after cryptographic verification)
+      if (options.webhooks && typeof options.webhooks === 'object' && options.webhooks[pathname]) {
+        const whCfg = options.webhooks[pathname];
+        const wh = verifyInboundWebhook({
+          provider: whCfg.provider,
+          rawBody: req.rawBody ?? req.body ?? '',
+          headers: req.headers || {},
+          secret: whCfg.secret,
+          url: req.url
+        });
+        if (!wh.verified) {
+          res.statusCode = 401;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Webhook signature verification failed.', code: wh.reason }));
+          return;
+        }
+        req.arixWebhook = wh;
+        return typeof next === 'function' ? next() : undefined;
+      }
+
+      // 2. Zero-Redis Pre-Filter (Attack DNA Antibodies + Surgical Quarantine in local RAM)
+      const pre = zeroRedisPreFilter.inspectBeforeRedis({
+        headers: req.headers || {},
+        route: pathname,
+        body: req.body || null,
+        isAdmin: Boolean(req.user?.role === 'admin'),
+        mfaVerified: Boolean(req.user?.mfaVerified)
+      });
+      if (pre.dropBeforeRedis) {
+        res.statusCode = pre.status || 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: 'Request blocked by ArixShield adaptive defense.', code: pre.reason, ...(pre.divertTo ? { divertTo: pre.divertTo } : {}) }));
+        return;
+      }
+      req.arixAdaptive = { antibodyEngine, quarantineEngine, breathingShield };
+
+      if (idempotency && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && (options.idempotencyAllMutations || SENSITIVE_AUTO_ROUTE_PATTERN.test(pathname))) {
+        const actorId = String(req.user?.id || req.headers?.['x-arix-actor'] || trustedClientIp(req) || 'anonymous');
+        const explicitKey = req.headers?.['idempotency-key'] || req.headers?.['x-idempotency-key'] || null;
+        lock = await acquireIdempotencyLock({
+          projectId: options.projectId || 'default',
+          actorId,
+          method,
+          path: pathname,
+          explicitKey,
+          rawBody: req.rawBody || ''
+        });
+        if (!lock.acquired) {
+          res.statusCode = 409;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Retry-After', String(lock.retryAfterSeconds));
+          res.end(JSON.stringify({ error: 'Duplicate concurrent request already in progress.', code: 'DUPLICATE_IN_FLIGHT_REQUEST' }));
+          return;
+        }
+        if (typeof res.once === 'function') res.once('finish', () => { lock.release().catch(() => {}); });
+      }
+
+      if (responseDlp && typeof res.json === 'function' && !res.__arixDlpWrapped) {
+        const originalJson = res.json.bind(res);
+        res.json = function arixDlpJson(payload) {
+          const scanned = scanAndRedactPayload(payload, { redactCreditCards: true, redactSecrets: true, redactErrors: true });
+          if (scanned.redacted && typeof res.setHeader === 'function') res.setHeader('X-Arix-DLP-Redacted', '1');
+          return originalJson(scanned.value);
+        };
+        res.__arixDlpWrapped = true;
+      }
+
+      return await baseMiddleware(req, res, next);
+    } catch (error) {
+      if (typeof next === 'function') return next(error);
+      throw error;
+    }
+  };
+}
+
+export { scanAndRedactPayload, scanAndRedactText, acquireIdempotencyLock };

@@ -173,3 +173,64 @@ export function scopeQuery(query, context, { tenantField = 'tenantId', ownerFiel
 }
 
 export function isMutatingMethod(method) { return MUTATING_METHODS.has(String(method || '').toUpperCase()); }
+
+/**
+ * CI / preflight verifier ensuring every OpenAPI route operation—especially
+ * mutating endpoints—has an explicit authorization policy rule.
+ */
+export function verifyOpenApiPolicyCoverage(openApiSpec, routes = []) {
+  const paths = openApiSpec?.paths && typeof openApiSpec.paths === 'object' ? openApiSpec.paths : {};
+  const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
+  const uncoveredAll = [];
+  const uncoveredMutating = [];
+  let totalOperations = 0;
+  let coveredOperations = 0;
+
+  for (const [rawPath, pathItem] of Object.entries(paths)) {
+    if (!pathItem || typeof pathItem !== 'object') continue;
+    const samplePath = rawPath.replace(/\{[^}]+\}/g, 'sample_id');
+    for (const methodKey of HTTP_METHODS) {
+      if (!pathItem[methodKey] || typeof pathItem[methodKey] !== 'object') continue;
+      const method = methodKey.toUpperCase();
+      totalOperations += 1;
+      const matched = resolveAuthorizationRule(routes, method, samplePath) || resolveAuthorizationRule(routes, method, rawPath);
+      if (matched) {
+        coveredOperations += 1;
+      } else {
+        const entry = { method, path: rawPath };
+        uncoveredAll.push(entry);
+        if (isMutatingMethod(method)) uncoveredMutating.push(entry);
+      }
+    }
+  }
+
+  return Object.freeze({
+    ok: uncoveredMutating.length === 0,
+    strictOk: uncoveredAll.length === 0,
+    totalOperations,
+    coveredOperations,
+    uncoveredMutating,
+    uncoveredAll
+  });
+}
+
+
+/**
+ * Convenience preset for SaaS apps so public endpoints (/api/health, /api/config,
+ * /api/signup, /api/login, /api/auth/token) are never accidentally locked out
+ * when enabling global authorization or Scoped Receipt Gate.
+ */
+export function createSaasAuthorizationPreset({
+  publicRoutes = ['/api/health', '/api/config', '/api/signup', '/api/login', '/api/auth/token', '/api/public/**'],
+  routes = []
+} = {}) {
+  const pubEntries = (Array.isArray(publicRoutes) ? publicRoutes : []).map((p) =>
+    typeof p === 'string'
+      ? { path: p, methods: ['GET', 'POST', 'HEAD', 'OPTIONS'], authenticated: false, public: true, scopedReceiptExempt: true }
+      : { authenticated: false, public: true, scopedReceiptExempt: true, ...p }
+  );
+  const customEntries = Array.isArray(routes)
+    ? routes
+    : Object.entries(routes || {}).map(([path, cfg]) => ({ path, ...cfg }));
+  return [...pubEntries, ...customEntries];
+}

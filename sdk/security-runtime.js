@@ -14,6 +14,18 @@ const outageBuckets = existingOutageBuckets && typeof existingOutageBuckets.cons
   ? existingOutageBuckets
   : (globalThis.__ARIX_OUTAGE_QUOTA_STORE__ = new BoundedWindowQuotaStore({ maxEntries: 20000, maxPerNamespace: 4000 }));
 
+const outageAlertHandlers = new Set();
+export function registerOutageAlertHandler(handler) {
+  if (typeof handler !== 'function') throw new TypeError('Outage alert handler must be a function.');
+  outageAlertHandlers.add(handler);
+  return () => outageAlertHandlers.delete(handler);
+}
+function emitOutageCapacityAlert(event) {
+  for (const handler of outageAlertHandlers) {
+    try { handler(event); } catch { /* Alert hooks must never break request handling. */ }
+  }
+}
+
 function outageScopeHash(value) { return createHash('sha256').update(String(value ?? 'unknown')).digest('hex'); }
 
 export function routeRequiresClearance(pathname, config = {}) {
@@ -174,10 +186,16 @@ export async function verifyOutageProof(headerValue, method, pathname, {
   });
 
   if (!admission.accepted) {
-    if (admission.reason === 'ADMISSION_DENIED' && quota?.reason === 'STORE_CAPACITY') return { valid: false, reason: 'OUTAGE_QUOTA_STORE_CAPACITY', quota };
+    if (admission.reason === 'ADMISSION_DENIED' && quota?.reason === 'STORE_CAPACITY') {
+      emitOutageCapacityAlert({ code: 'OUTAGE_QUOTA_STORE_CAPACITY', namespace: projectHash, at: new Date().toISOString() });
+      return { valid: false, reason: 'OUTAGE_QUOTA_STORE_CAPACITY', quota };
+    }
     if (admission.reason === 'ADMISSION_DENIED') return { valid: false, reason: 'OUTAGE_LOCAL_QUOTA', quota };
     if (admission.reason === 'REPLAY') return { valid: false, reason: 'OUTAGE_POW_REPLAY' };
-    if (admission.reason.endsWith('CAPACITY')) return { valid: false, reason: 'OUTAGE_REPLAY_CAPACITY' };
+    if (admission.reason.endsWith('CAPACITY')) {
+      emitOutageCapacityAlert({ code: 'OUTAGE_REPLAY_CAPACITY', reason: admission.reason, namespace: projectHash, at: new Date().toISOString() });
+      return { valid: false, reason: 'OUTAGE_REPLAY_CAPACITY' };
+    }
     return { valid: false, reason: admission.reason || 'OUTAGE_REPLAY_UNAVAILABLE' };
   }
   return { valid: true, quota };

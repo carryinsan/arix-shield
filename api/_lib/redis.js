@@ -21,6 +21,16 @@ function redisEndpoint() {
   if (!base || typeof token !== 'string' || !token || token.length > 8192 || /[\r\n\u0000]/.test(token)) return null;
   return { base, token };
 }
+function secondaryRedisEndpoint() {
+  const base = normalizeRedisRestUrl(process.env.UPSTASH_REDIS_SECONDARY_REST_URL);
+  const token = process.env.UPSTASH_REDIS_SECONDARY_REST_TOKEN;
+  if (!base || typeof token !== 'string' || !token || token.length > 8192 || /[\r\n\u0000]/.test(token)) return null;
+  return { base, token };
+}
+function redisTimeoutMs() {
+  const configured = Number(process.env.ARIX_REDIS_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured >= 250 && configured <= 15_000 ? Math.floor(configured) : 2500;
+}
 function redisConfigured() {
   if (redisEndpoint()) return true;
   // A partially present or malformed remote configuration is an operator error,
@@ -54,14 +64,21 @@ async function command(parts) {
   }
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
-  const { base, token } = endpoint;
-  return runWithCircuit(`redis:${base}`, async (signal) => {
+  const timeoutMs = redisTimeoutMs();
+  const execOn = ({ base, token }) => runWithCircuit(`redis:${base}`, async (signal) => {
     const response = await fetch(base, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(parts), signal });
     if (!response.ok) throw new Error(`Upstash Redis REST request failed (${response.status}).`);
     const payload = await response.json();
     if (Object.hasOwn(payload, 'error')) throw new Error(`Upstash Redis error: ${String(payload.error).slice(0, 240)}`);
     return payload.result;
-  }, { tripAfterMs: 450, timeoutMs: 450, openMs: 10000, failureThreshold: 3 });
+  }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 10000, failureThreshold: 3 });
+  try {
+    return await execOn(endpoint);
+  } catch (primaryError) {
+    const secondary = secondaryRedisEndpoint();
+    if (!secondary) throw primaryError;
+    return await execOn(secondary);
+  }
 }
 
 async function pipeline(commands) {
@@ -72,14 +89,21 @@ async function pipeline(commands) {
   }
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
-  const { base, token } = endpoint;
-  return runWithCircuit(`redis:${base}`, async (signal) => {
+  const timeoutMs = redisTimeoutMs();
+  const execOn = ({ base, token }) => runWithCircuit(`redis:${base}`, async (signal) => {
     const response = await fetch(`${base}/pipeline`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(commands), signal });
     if (!response.ok) throw new Error(`Upstash pipeline failed (${response.status}).`);
     const rows = await response.json();
     if (!Array.isArray(rows)) throw new Error('Unexpected Upstash pipeline response.');
     return rows.map((row) => { if (row && Object.hasOwn(row, 'error')) throw new Error(`Upstash Redis error: ${String(row.error).slice(0, 240)}`); return row?.result; });
-  }, { tripAfterMs: 450, timeoutMs: 450, openMs: 10000, failureThreshold: 3 });
+  }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 10000, failureThreshold: 3 });
+  try {
+    return await execOn(endpoint);
+  } catch (primaryError) {
+    const secondary = secondaryRedisEndpoint();
+    if (!secondary) throw primaryError;
+    return await execOn(secondary);
+  }
 }
 
 function localCommand(parts) {
@@ -323,15 +347,17 @@ function customerRecordType(key) {
   return null;
 }
 
-function customerRecordMasterSecret() {
+function customerRecordMasterSecret({ preferLegacyMaster = false } = {}) {
+  const dedicated = !preferLegacyMaster ? process.env.ARIX_ENCRYPTION_KEY : null;
+  if (dedicated && Buffer.byteLength(dedicated) >= 32) return Buffer.from(dedicated, 'utf8');
   const configured = process.env.ARIX_MASTER_SECRET;
   if (configured && Buffer.byteLength(configured) >= 32) return Buffer.from(configured, 'utf8');
-  if (process.env.NODE_ENV === 'production') throw new Error('ARIX_MASTER_SECRET must contain at least 32 bytes for customer-record encryption.');
+  if (process.env.NODE_ENV === 'production') throw new Error('ARIX_ENCRYPTION_KEY or ARIX_MASTER_SECRET must contain at least 32 bytes for customer-record encryption.');
   globalThis.__ARIX_CUSTOMER_RECORD_MASTER__ ??= randomBytes(48);
   return Buffer.from(globalThis.__ARIX_CUSTOMER_RECORD_MASTER__);
 }
 
-function customerKek(tenantId, version = CUSTOMER_RECORD_KEK_VERSION) {
+function customerKek(tenantId, version = CUSTOMER_RECORD_KEK_VERSION, { preferLegacyMaster = false } = {}) {
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(version))) throw new TypeError('Invalid customer record KEK version.');
   const configured = process.env.ARIX_CUSTOMER_RECORD_KEKS_JSON;
   if (configured) {
@@ -344,7 +370,7 @@ function customerKek(tenantId, version = CUSTOMER_RECORD_KEK_VERSION) {
     if (bytes.length !== 32 || bytes.toString('base64') !== encoded) throw new Error(`Customer record KEK ${version} must decode to exactly 32 bytes.`);
     return bytes;
   }
-  const master = customerRecordMasterSecret();
+  const master = customerRecordMasterSecret({ preferLegacyMaster });
   try { return derivePurposeKey(master, `customer-record:${version}`, String(tenantId)); }
   finally { master.fill(0); }
 }
@@ -366,11 +392,9 @@ function encryptCustomerRecord(key, value) {
   } finally { kek.fill(0); dek.fill(0); }
 }
 
-function decryptCustomerRecord(key, envelope) {
-  const identity = customerRecordType(key);
-  if (!identity || envelope?.schema !== CUSTOMER_RECORD_SCHEMA || envelope.recordType !== identity.type || envelope.recordId !== identity.recordId || typeof envelope.tenantId !== 'string' || !envelope.tenantId) throw new Error('CUSTOMER_RECORD_ENVELOPE_INVALID');
+function decryptCustomerRecordWithMode(identity, envelope, preferLegacyMaster) {
   const version = String(envelope.wrappedDek?.kekVersion || '');
-  const kek = customerKek(envelope.tenantId, version);
+  const kek = customerKek(envelope.tenantId, version, { preferLegacyMaster });
   let dek;
   let plaintext;
   try {
@@ -380,6 +404,19 @@ function decryptCustomerRecord(key, envelope) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('CUSTOMER_RECORD_PLAINTEXT_INVALID');
     return value;
   } finally { kek.fill(0); dek?.fill(0); plaintext?.fill(0); }
+}
+
+function decryptCustomerRecord(key, envelope) {
+  const identity = customerRecordType(key);
+  if (!identity || envelope?.schema !== CUSTOMER_RECORD_SCHEMA || envelope.recordType !== identity.type || envelope.recordId !== identity.recordId || typeof envelope.tenantId !== 'string' || !envelope.tenantId) throw new Error('CUSTOMER_RECORD_ENVELOPE_INVALID');
+  try {
+    return decryptCustomerRecordWithMode(identity, envelope, false);
+  } catch (primaryError) {
+    if (!process.env.ARIX_CUSTOMER_RECORD_KEKS_JSON && process.env.ARIX_ENCRYPTION_KEY && process.env.ARIX_MASTER_SECRET) {
+      return decryptCustomerRecordWithMode(identity, envelope, true);
+    }
+    throw primaryError;
+  }
 }
 
 async function compareAndSetLegacyCustomerRecord(key, previous, next) {
@@ -633,8 +670,9 @@ return {1, nextSeq, ARGV[3]}
 `;
 
 function auditSecret() {
+  if (typeof process.env.ARIX_AUDIT_KEY === 'string' && Buffer.byteLength(process.env.ARIX_AUDIT_KEY) >= 32) return process.env.ARIX_AUDIT_KEY;
   if (typeof process.env.ARIX_MASTER_SECRET === 'string' && Buffer.byteLength(process.env.ARIX_MASTER_SECRET) >= 32) return process.env.ARIX_MASTER_SECRET;
-  if (process.env.NODE_ENV === 'production') throw new Error('ARIX_MASTER_SECRET must contain at least 32 bytes for the audit hash-chain.');
+  if (process.env.NODE_ENV === 'production') throw new Error('ARIX_AUDIT_KEY or ARIX_MASTER_SECRET must contain at least 32 bytes for the audit hash-chain.');
   return globalThis.__ARIX_AUDIT_LOCAL_SECRET__ ??= `${randomUUID()}${randomUUID()}`;
 }
 
@@ -836,7 +874,12 @@ export async function getProjectDashboardSnapshot(projectId) {
     ['LRANGE', `arix:forensic:${projectId}`, '0', '99'], ['MGET', `${metrics}:total_requests`, `${metrics}:blocked_attacks`, `${metrics}:trapped_hackers`, `${metrics}:tarpit_seconds_burned`],
     ['SMEMBERS', `arix:api-catalog:${projectId}`], ['GET', `arix:audit:latest:${projectId}`]
   ]);
-  const auditChain = await getAuditChainSnapshot(projectId, 250);
+  let auditChain;
+  try {
+    auditChain = await getAuditChainSnapshot(projectId, 250);
+  } catch (error) {
+    auditChain = { sequence: 0, head: AUDIT_GENESIS, verified: false, rows: [], checkedAt: new Date().toISOString(), windowTruncated: false, retainedCount: 0, error: String(error?.message || 'Audit chain unavailable').slice(0, 160) };
+  }
   const [total, blocked, trapped, tarpit] = Array.isArray(values) ? values : [];
   return {
     visitors: Array.isArray(visitors) ? visitors : [], threats: Array.isArray(threats) ? threats : [], forensicReplay: Array.isArray(forensic) ? forensic : [],

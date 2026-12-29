@@ -185,7 +185,7 @@ export async function protectRequest(request, options = {}) {
     method, pathname,
     routes: authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes,
     context: authContext,
-    defaultDenyMutations: authorizationConfig.defaultDenyMutations === true || options.mutationTripwire === true,
+    defaultDenyMutations: authorizationConfig.defaultDenyMutations === true || options.mutationTripwire === true || (process.env.NODE_ENV === 'production' && Array.isArray(authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes) && (authorizationConfig.routes || options.authorizationMap || options.authorizationRoutes).length > 0 && authorizationConfig.defaultDenyMutations !== false),
     requireScopedPrecheck: options.mutationTripwire === true, preCheck: authorizationConfig.preCheck || options.authorizationPreCheck, request
   });
   if (!authz.allowed) return failure(403, `Request authorization denied (${authz.reason || 'POLICY'}).`);
@@ -246,7 +246,13 @@ export async function protectRequest(request, options = {}) {
   let policy = { mode: options.mode === 'DRY_RUN' ? 'DRY_RUN' : 'ENFORCE', rateLimitPerMinute: options.rateLimitPerMinute ?? 120, blockDatacenterAsn: false, threatFeedEnabled: true };
   if (options.endpoint && options.serverKey) {
     try { policy = { ...policy, ...(await resolvePolicy(options)) }; }
-    catch (error) { options.onPolicyError?.(error); if (options.failClosedPolicy !== false) return failure(503, 'ArixShield policy service is unavailable.'); }
+    catch (error) {
+      options.onPolicyError?.(error);
+      const safeReadMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+      if (options.failClosedPolicy === true || (!safeReadMethod && options.failClosedPolicy !== false)) {
+        return failure(503, 'ArixShield policy service is unavailable.');
+      }
+    }
   }
 
   if (policy.deceptionEnabled !== false && isHoneypotPath(pathname, options.honeypotPaths)) {
@@ -269,7 +275,7 @@ export async function protectRequest(request, options = {}) {
     if (!flowState.valid) return failure(flowState.unavailable ? 503 : 403, 'Signed workflow step validation failed.');
   }
 
-  if (routeRequiresClearance(pathname, options.botProtection)) {
+  if ((options.botProtection?.enabled === true || (Boolean(options.endpoint && options.serverKey) && options.botProtection !== false)) && routeRequiresClearance(pathname, options.botProtection)) {
     if (!options.endpoint || !options.serverKey) return failure(503, 'Server-enforced browser clearance requires ArixShield control-plane connectivity.');
     const snapshot = securitySnapshotCache.get(cacheIdentity(options));
     projectId = String(options.projectId || snapshot?.projectId || projectId || '');

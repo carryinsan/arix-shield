@@ -1,3 +1,4 @@
+import { runtimeSecretLiterals } from './dlp.js';
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { formatIpPrefix } from './cidr.js';
@@ -8,7 +9,13 @@ export function sendJson(res, status, body, extraHeaders = {}) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   for (const [key, value] of Object.entries(extraHeaders)) res.setHeader(key, value);
-  res.end(JSON.stringify(body));
+  let serialized = JSON.stringify(body);
+  if (typeof serialized === 'string' && serialized.length > 0) {
+    for (const secret of runtimeSecretLiterals()) {
+      if (serialized.includes(secret)) serialized = serialized.split(secret).join('[REDACTED_RUNTIME_SECRET]');
+    }
+  }
+  res.end(serialized);
 }
 
 export async function readJson(req, maxBytes = 32768) {

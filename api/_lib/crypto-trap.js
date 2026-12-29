@@ -98,8 +98,14 @@ function capabilityMode(mode) {
   return value;
 }
 
+function getPurposeSecret(envName) {
+  const dedicated = process.env[envName];
+  if (typeof dedicated === 'string' && Buffer.byteLength(dedicated) >= 32) return dedicated;
+  return getMasterSecret();
+}
+
 function resourceMac(resourceId, context, mode) {
-  const secret = getMasterSecret();
+  const secret = getPurposeSecret('ARIX_CAPABILITY_KEY');
   const material = context.version === 2
     ? `arix-cap-v2:${context.tenantId}:${context.userId}:${mode}:${resourceId}`
     : `arix-capability-v1:${context.userId}:${resourceId}`;
@@ -435,7 +441,7 @@ export async function verifyRequestDpopProof({ proof, method, url, bodyBytes = n
 
 export async function createSignedToken(payload, purpose) {
   const body = base64urlEncode(encoder.encode(JSON.stringify({ ...payload, purpose })));
-  const mac = await hmacSha256(getMasterSecret(), body);
+  const mac = await hmacSha256(getPurposeSecret('ARIX_TOKEN_SIGNING_KEY'), body);
   return `${body}.${base64urlEncode(mac)}`;
 }
 
@@ -444,7 +450,7 @@ export async function verifySignedToken(token, purpose) {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   try {
-    const expected = await hmacSha256(getMasterSecret(), parts[0]);
+    const expected = await hmacSha256(getPurposeSecret('ARIX_TOKEN_SIGNING_KEY'), parts[0]);
     const actual = base64urlDecode(parts[1]);
     if (!constantTimeEqual(expected, actual)) return null;
     const payload = JSON.parse(Buffer.from(base64urlDecode(parts[0])).toString('utf8'));

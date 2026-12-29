@@ -2,20 +2,24 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 126,
-  "rootDigest": "d6c8345ef4cc055a733e73a78af258efeeaff5d7d4a1983b9d20dbbb6f5268ad",
+  "fileCount": 138,
+  "rootDigest": "00eea214bd8e266c62ccf5adc7c62a85e1137ed95171265fd67d05388ac36909",
   "files": [
     {
       "path": "api/_lib/abuse.js",
       "sha256": "f78fdff3e314ddfb683f6b05dec882bc3e5247e0242a8eee4583454097bddd00"
     },
     {
+      "path": "api/_lib/adaptive-defense.js",
+      "sha256": "472b0630bb89eb9f56eb5717a7bf7c7e6a7f7f1a840b82b77ec71931eabe9b7d"
+    },
+    {
       "path": "api/_lib/ai-guard.js",
-      "sha256": "4f856b44b0be48d03d6e10e155cd0deb113971a9260ec648fe0ab30b137d6ef8"
+      "sha256": "20bd8b9e4a10acc98e65c7f994effb6166bd2dca1cd4cae29e3a045856efafba"
     },
     {
       "path": "api/_lib/alerts.js",
-      "sha256": "29932c19ea7ba6cdddbad9e4fad1d401bae8f90fff5734209ff90f0928956e1c"
+      "sha256": "e9431d4928d92a066d82c90290189daf0be6bd888c6304d3202616aa3ba7fb7d"
     },
     {
       "path": "api/_lib/analytics.js",
@@ -31,7 +35,7 @@
     },
     {
       "path": "api/_lib/authorization.js",
-      "sha256": "4a944a7d0b7841ba4c050d8054ba954f80d9e645af14b89385d486e56e80ba3f"
+      "sha256": "4cdadcd6a1d3711e83892e0f59effb7665e98d910e9194089bdcd811eb8b5dfd"
     },
     {
       "path": "api/_lib/bot-intel.js",
@@ -55,11 +59,15 @@
     },
     {
       "path": "api/_lib/config-compiler.js",
-      "sha256": "06fa27e3b52f3cc75b916dc9478a863920fca7a8a8427232239674807873bd18"
+      "sha256": "678e9b69a13eda9abf0246bcffe6710bbd46ea005fa6dbaf98c8d860a2f4444a"
+    },
+    {
+      "path": "api/_lib/control-plane-guard.js",
+      "sha256": "6e2b8d3c57d7d7a9df6bfd6b56203f2d12a8f3b73c385c16daf72801bfc63fa9"
     },
     {
       "path": "api/_lib/crypto-trap.js",
-      "sha256": "dba07a6000b954cdd243bfbb929325dd500cfaad7a2814de0421b6d20dd6629f"
+      "sha256": "d9af420e6397f551033e4605e750e1324a27840d9228f3cae7e7796812b27d54"
     },
     {
       "path": "api/_lib/db-guard.js",
@@ -74,6 +82,14 @@
       "sha256": "4084cc3a512ce1dc6be3f7ad3a103283b100a9a1962c63a0b8e107f7ca8904fd"
     },
     {
+      "path": "api/_lib/disposable-email.js",
+      "sha256": "52978b915b6235ab39e6c1eeb1763e6d713d9d17fba7f1bc107f6fb581320e4a"
+    },
+    {
+      "path": "api/_lib/dlp.js",
+      "sha256": "2a140260cf8d63a3eff9f7786e409540fc72babfc005275f0ccb1556ff99bf27"
+    },
+    {
       "path": "api/_lib/dr-backup.js",
       "sha256": "8bede1a4de4cdb6641b363d9629a097ad0b0837b68fc1a97a90e5314699f8a39"
     },
@@ -83,11 +99,11 @@
     },
     {
       "path": "api/_lib/edge-clearance.js",
-      "sha256": "bea955d993b4f862ff3841d8a0032e032e918e0b5d3a2b2000372350e211192e"
+      "sha256": "fe09af34edd523daaaa29d5e03a023a30e007adf3ab4ebd5f06ad1ea03debbeb"
     },
     {
       "path": "api/_lib/file-security.js",
-      "sha256": "72e34e05a136f7be6f6219d2b38a06e445ac5f95fa0cbfa05a406ee035d597da"
+      "sha256": "c7639ab3296101c3957bb78004ec9972a71bee5a63cf239eee99b1b723ea60aa"
     },
     {
       "path": "api/_lib/host-attestation.js",
@@ -95,7 +111,11 @@
     },
     {
       "path": "api/_lib/http.js",
-      "sha256": "7e8bf3ed3afca47ff86dad02dd996fd5425cfd669bcc6f2c44f855fa226e9057"
+      "sha256": "83bc52019df7175b7a12e9373158505d66cdbde560cd0f29b0a153f5c4f290ff"
+    },
+    {
+      "path": "api/_lib/idempotency.js",
+      "sha256": "c2fa6b9e30ac4b8c81bc7f58bc50c0b327d84f7ce884d7cc80e8b7c16028b45c"
     },
     {
       "path": "api/_lib/identity-risk.js",
@@ -107,11 +127,11 @@
     },
     {
       "path": "api/_lib/kms.js",
-      "sha256": "b45caf0b4ac92e8b89a62789cabb40941ea67bf80e5b9d2d22391db751f294f6"
+      "sha256": "2b6b4eade081805aeffcbb7cfd04c84b3f73691bc88edd15498d5df49d7eddbc"
     },
     {
       "path": "api/_lib/mfa.js",
-      "sha256": "475e5c04f6334b6d5c659958c3eda1269a7fe3562b332de77342cb8b4fe2d754"
+      "sha256": "b3d835a477d803a2069262c66a29131098c35a5806de6c5029f324bd7ddab208"
     },
     {
       "path": "api/_lib/origin-lock.js",
@@ -135,7 +155,7 @@
     },
     {
       "path": "api/_lib/redis.js",
-      "sha256": "74535bbcb6097f6b258c3ddafce6de34997c6cf2f55cfd147a5be4a091557cb4"
+      "sha256": "b0b523b4b6667c56d4821c79d606ed9363049271e1b4746a72d80d424365d6e0"
     },
     {
       "path": "api/_lib/reputation.js",
@@ -147,7 +167,7 @@
     },
     {
       "path": "api/_lib/schema.js",
-      "sha256": "5ffb5c32a8ed14b71adc83ccbdf80eb2be633ed034f9e8b1d8dbd4e5a4416c1c"
+      "sha256": "61056eee96a76a8de6dfaef4d0331d850941290b53ad570714cdd72cfd60d69b"
     },
     {
       "path": "api/_lib/security-constants.js",
@@ -155,7 +175,7 @@
     },
     {
       "path": "api/_lib/security-self-test.js",
-      "sha256": "a307c603609cef7e02e2a98e30b57332b1afff0e86382ddd872f2db5da86ae4a"
+      "sha256": "70c5244bb38be56c10e51ffd2d9e7d7bd69663016a61a1bcaf27db50362288bf"
     },
     {
       "path": "api/_lib/session.js",
@@ -170,6 +190,14 @@
       "sha256": "7b42604f9178878c9b9275a96afd6781f86b65e38c4685be1cbc9e2ffc4d4d6f"
     },
     {
+      "path": "api/_lib/storyteller.js",
+      "sha256": "9aa709e1b3ec0c3e125f97b9fcd2e190c4d05f253b963f39be3766a4158b058a"
+    },
+    {
+      "path": "api/_lib/surface-guards.js",
+      "sha256": "30efa0f594aa939e35cf7e226bbc9cade73b84dda44df6491514dd1e803d4c84"
+    },
+    {
       "path": "api/_lib/threat-intel.js",
       "sha256": "af0fd71511826483fdbfcb4546dd39ed5eba4bd22b783e45a51f70fe4990db03"
     },
@@ -179,7 +207,7 @@
     },
     {
       "path": "api/_lib/waf-engine.js",
-      "sha256": "97fa1b7fd961c16fce148fbe5a5ca2e1b24a5ab5b0c6ee204c9b8a954889be69"
+      "sha256": "00eadbb9a3f517bd3d13211f6f37036d8d8d606b32cf114b6d9e1d0946a9ed85"
     },
     {
       "path": "api/_lib/watermark.js",
@@ -199,7 +227,7 @@
     },
     {
       "path": "api/cron/audit-anchor.js",
-      "sha256": "aad55cb92a6ae0a2b0f3ac3300db49ea139e386d2e7c34506ba03eaea9a69da0"
+      "sha256": "03ad6a437fe27a7172a028ac568090fffbe595dcd6b1fd51046381e985af4c21"
     },
     {
       "path": "api/cron/threat-feeds.js",
@@ -223,23 +251,23 @@
     },
     {
       "path": "api/shield.js",
-      "sha256": "c7a07cf581873b9cd7f5da2cc881d772c5690d725aae74bd14bcd61eaeab7b42"
+      "sha256": "70565d24b1d7c185aff0937da5274e1981368836df9c0e9a55deb4fee2999aef"
     },
     {
       "path": "api/telemetry.js",
-      "sha256": "0639074838fee924992e5b7548ff88589f79dfc8869e6b6cda8c5eae26bdba81"
+      "sha256": "63908081016176b5b0f6ee85b8d559904c9a83fa7169dfc219036cea541043ee"
     },
     {
       "path": "edge/gateway.mjs",
-      "sha256": "59a2457400c6c8803201bbe093f68a5ac87c69a2459d35030dd0e13ab5e2cca7"
+      "sha256": "8af494968b7fa7df63ca5873e5c9b4772cff8bbd847f37f0abf0eccb92fdfc6f"
     },
     {
       "path": "edge/healthcheck.mjs",
-      "sha256": "67fb0871418ba75f1e3617268781763527778d727d533679de87192bf3e62b16"
+      "sha256": "8b9f15748c7bb1e7d2749186903d9e9ebd02b9f39535d599956c08663a137764"
     },
     {
       "path": "proxy-core.js",
-      "sha256": "018986f6de750d71bf44e18810212558ccb6f8483f7d0d06d101e578521e0f6e"
+      "sha256": "ac2977a2ed3be3018395d1df0a355a0536c90f5a070dc20f8ca990e5a31ba9f1"
     },
     {
       "path": "proxy.js",
@@ -247,15 +275,15 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "59d7a6cbf3eab7143aaa13fd61096a545eca2dfa2f90349d815912619ebda94e"
+      "sha256": "5ebcaaa6dcbb797b7c4b60f92a6208f01906c7560c8d211da448fdc54ff34582"
     },
     {
       "path": "public/arix-client.js",
-      "sha256": "50117e53d63159f970c2740758add2329137303d94e626ea816a59a3f4418b5f"
+      "sha256": "c90879fbd0d6fb9a62a7588cd6adb986d3e9e178b11728dc64913b9d76e83434"
     },
     {
       "path": "public/dashboard.html",
-      "sha256": "b70567cf03cf56c2addcaa399bdba6f4cfb6571d9a0e3a4b5db2f98a3fa7347d"
+      "sha256": "bf5f5d3cee2b8c114416a63c0251b99579cd1949bfc2e0122a168a48e7ca3e1b"
     },
     {
       "path": "public/developer.html",
@@ -284,6 +312,10 @@
     {
       "path": "scripts/build.mjs",
       "sha256": "7ff03808846e7c3889d63495e449353324fabb906940a43cdd1daea0b88730cf"
+    },
+    {
+      "path": "scripts/check-openapi-coverage.mjs",
+      "sha256": "69cedb3de6d2d479dc304b8e16f6cf4d342004032af598172fe0198a26f5f880"
     },
     {
       "path": "scripts/check.mjs",
@@ -351,19 +383,19 @@
     },
     {
       "path": "sdk/local-rate-limit.js",
-      "sha256": "7248863993299d53a8bee09bed73e547ea4ae180ef834c668b89c1920ab5d420"
+      "sha256": "1415d50a68adeab993128ff5739b6a7e39cd6aa6a8ef6c47e550a492d84868dd"
     },
     {
       "path": "sdk/next.js",
-      "sha256": "88b7c219fa4f89d90093a11189560e476764f954ab6c1897700ef77ee7bc5490"
+      "sha256": "f01baa3af7ce2074910f1a93c75a4fb2871feeecbe8b4a05ac077e554ef47750"
     },
     {
       "path": "sdk/node.js",
-      "sha256": "d451594f63ef4a4adeae8d9fc6f7ea3a337183e2686dae79066c508d0c942b64"
+      "sha256": "83613c0d366d5dbb422a40cf4a1b7ef7a1edc6243278ba8ac9db035606fda494"
     },
     {
       "path": "sdk/process-egress-firewall.js",
-      "sha256": "166b4ba62fd719084274d2032a9655b8b706b477fc063c19f324be1077da8359"
+      "sha256": "05bb9ee3786acad904a818fdc60cf7c7e99678ac7c01e5b549d9216b9140f23c"
     },
     {
       "path": "sdk/register-egress-firewall.js",
@@ -375,11 +407,15 @@
     },
     {
       "path": "sdk/security-runtime.js",
-      "sha256": "01e96dbcec9cdc4d931b40eec5d58a9adf4d22b27e03d8f86cb7e310cbbd88bf"
+      "sha256": "d423bc14edbf642e6e5269c72419ef013542fab7042f5fcfd169b1dfda03d93a"
     },
     {
       "path": "state/replicated-state-server.mjs",
       "sha256": "d5a43b6f7297b8891adf9305543e361d28e65e2e3fbe3ca6378952ed4a27aa72"
+    },
+    {
+      "path": "test/adaptive-self-healing.test.js",
+      "sha256": "b65e4092358e28eaa120f35c523d08ac74b39e5d5b0897755926a2572d40486f"
     },
     {
       "path": "test/advanced-boundary-hardening.test.js",
@@ -399,7 +435,7 @@
     },
     {
       "path": "test/audit-latest-regressions.test.js",
-      "sha256": "5573d9f0bd5128d66243e8c00179afbf673f58c39613b76db85cd424f573791b"
+      "sha256": "3aa7aa3d277fcbf2e985b6f00696eef37177959fa5b2bd5583ba66a661a09385"
     },
     {
       "path": "test/auth-recovery.test.js",
@@ -412,6 +448,10 @@
     {
       "path": "test/browser-farm-safety.test.js",
       "sha256": "27098b00c2da12a3a6eb96c07ee931ccd32274cfd97b5113cf814a96bfdbf3a3"
+    },
+    {
+      "path": "test/bunker-and-zero-fp-upgrades.test.js",
+      "sha256": "dc9d91a823e3e16888edf8c729ba67bfc17bad360f7ea420c6bc214a970ed581"
     },
     {
       "path": "test/chat5-regressions.test.js",
@@ -494,8 +534,16 @@
       "sha256": "4ffed85599f87a9e96ae68ec4ea80d1133a43384d4aaf12b43f758546cf9647f"
     },
     {
+      "path": "test/stress-benchmark-verification.test.js",
+      "sha256": "ec0ddc2e4e4a5ccbd54bcf717c3249816c67523a6a48e29a676ddaca6ae8e5b7"
+    },
+    {
       "path": "test/telemetry-policy-stepup.test.js",
       "sha256": "75dce94f7de9a70c58d090e3c3700b14ed2da9234382c8c4766f5e0bb2175512"
+    },
+    {
+      "path": "test/ten-out-of-ten-hardening.test.js",
+      "sha256": "e472c805364910b4b079d99cd904b599bb94f3660dda86f68fff4422207caa0c"
     },
     {
       "path": "test/tenant-isolation-attack-workflows.test.js",

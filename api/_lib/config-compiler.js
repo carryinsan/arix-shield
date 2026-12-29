@@ -5,7 +5,7 @@ const sortKeys = (value) => Array.isArray(value) ? value.map(sortKeys) : value &
 const clone = (value) => sortKeys(JSON.parse(JSON.stringify(value)));
 const stableStringify = (value) => JSON.stringify(sortKeys(value));
 
-export function compileSecurityConfig(config, { previous = null, signingKey = process.env.ARIX_MASTER_SECRET } = {}) {
+export function compileSecurityConfig(config, { previous = null, signingKey = process.env.ARIX_CONFIG_SIGNING_KEY || process.env.ARIX_MASTER_SECRET } = {}) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Security config must be an object');
   const normalized = clone(config);
   const errors = [];

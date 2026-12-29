@@ -62,7 +62,14 @@
     "./threat-intel": "./api/_lib/threat-intel.js",
     "./waf": "./api/_lib/waf-engine.js",
     "./watermark": "./api/_lib/watermark.js",
-    "./register-egress-firewall": "./sdk/register-egress-firewall.js"
+    "./register-egress-firewall": "./sdk/register-egress-firewall.js",
+    "./dlp": "./api/_lib/dlp.js",
+    "./disposable-email": "./api/_lib/disposable-email.js",
+    "./idempotency": "./api/_lib/idempotency.js",
+    "./control-plane-guard": "./api/_lib/control-plane-guard.js",
+    "./storyteller": "./api/_lib/storyteller.js",
+    "./adaptive-defense": "./api/_lib/adaptive-defense.js",
+    "./surface-guards": "./api/_lib/surface-guards.js"
   },
   "dependencies": {
     "@vercel/functions": "3.10.5"

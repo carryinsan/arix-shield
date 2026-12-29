@@ -248,7 +248,10 @@ test('Vercel response shim preserves Set-Cookie array entries separately', () =>
   ]);
   shim.response.end('ok');
   const response = shim.toWebResponse();
-  assert.deepEqual(response.headers.getSetCookie(), [
+  const cookies = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : String(response.headers.get('set-cookie') || '').split(/,(?=\s*(?:arix_session|__Host-arix_session)=)/).map((s) => s.trim());
+  assert.deepEqual(cookies, [
     'arix_session=one; Path=/; HttpOnly; SameSite=Strict',
     '__Host-arix_session=two; Path=/; Secure; HttpOnly; SameSite=Strict'
   ]);

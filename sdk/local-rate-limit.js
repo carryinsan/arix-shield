@@ -35,7 +35,8 @@ export function buildLocalQuotaDimensions({
   dpopVerified = false,
   actorLimit = 120,
   routeLimit = actorLimit,
-  networkLimit = Math.min(100000, actorLimit * 10)
+  networkLimit = Math.min(100000, actorLimit * 10),
+  cgnatFairQueue = false
 } = {}) {
   const namespace = digest(`arix-local-quota-v1\0${scope || 'default'}`).slice(0, 32);
   const verb = String(method || 'GET').toUpperCase().slice(0, 16);
@@ -53,6 +54,14 @@ export function buildLocalQuotaDimensions({
   }
 
   const prefix = localNetworkPrefix(networkIp);
+  if (cgnatFairQueue && dpopVerified && typeof actorIdentity === 'string' && actorIdentity.startsWith('device:')) {
+    // CGNAT Fairness (Jio/Airtel/T-Mobile/campus Wi-Fi): give each cryptographically
+    // verified WebCrypto device key its own isolated slice on the shared IP so
+    // bots hammering the same carrier IP starve only their own slice.
+    dimensions.push({ key: makeKey('device-slice', `${prefix}:${actorIdentity}`), limit: actorLimit });
+    dimensions.push({ key: makeKey('network', prefix, false), limit: networkLimit });
+    return dimensions;
+  }
   dimensions.push({ key: makeKey('network', prefix, false), limit: networkLimit });
   dimensions.push({ key: makeKey('network-route', prefix), limit: routeLimit });
   if (dpopVerified && typeof actorIdentity === 'string' && actorIdentity.startsWith('device:')) {
@@ -69,24 +78,41 @@ export function buildLocalQuotaDimensions({
  */
 export class LocalQuotaStore {
   #buckets = new Map();
+  #priorityBuckets = new Map();
   #operations = 0;
   #maxBuckets;
+  #priorityMaxBuckets;
 
-  constructor({ maxBuckets = DEFAULT_LOCAL_QUOTA_BUCKET_CAPACITY } = {}) {
+  constructor({
+    maxBuckets = DEFAULT_LOCAL_QUOTA_BUCKET_CAPACITY,
+    priorityMaxBuckets = null,
+    onCapacityAlert = null
+  } = {}) {
     const value = Number(maxBuckets);
     if (!Number.isSafeInteger(value) || value < 1 || value > 100000) throw new RangeError('Invalid local quota bucket capacity.');
     this.#maxBuckets = value;
+    this.#priorityMaxBuckets = Number.isSafeInteger(Number(priorityMaxBuckets)) && Number(priorityMaxBuckets) >= 1
+      ? Number(priorityMaxBuckets)
+      : Math.max(1, Math.min(100000, value));
+    this.onCapacityAlert = typeof onCapacityAlert === "function" ? onCapacityAlert : null;
   }
 
-  get size() { return this.#buckets.size; }
+  get size() { return this.#buckets.size + this.#priorityBuckets.size; }
+  get anonymousLaneSize() { return this.#buckets.size; }
+  get priorityLaneSize() { return this.#priorityBuckets.size; }
 
   #prune(now) {
     for (const [key, bucket] of this.#buckets) {
       if (bucket.expiresAt <= now) this.#buckets.delete(key);
     }
+    for (const [key, bucket] of this.#priorityBuckets) {
+      if (bucket.expiresAt <= now) this.#priorityBuckets.delete(key);
+    }
   }
 
-  consume(dimensions, windowMs = 60000, weight = 1, now = Date.now()) {
+  consume(dimensions, windowMs = 60000, weight = 1, now = Date.now(), { priority = false } = {}) {
+    const targetMap = priority ? this.#priorityBuckets : this.#buckets;
+    const laneCap = priority ? this.#priorityMaxBuckets : this.#maxBuckets;
     if (!Array.isArray(dimensions) || dimensions.length < 1 || dimensions.length > 4) throw new TypeError('One to four local quota dimensions are required.');
     const window = Number(windowMs);
     const charge = Number(weight);
@@ -102,11 +128,12 @@ export class LocalQuotaStore {
     }
 
     this.#operations++;
-    if ((this.#operations & 255) === 0 || this.#buckets.size + [...normalized.keys()].filter((key) => !this.#buckets.has(key)).length > this.#maxBuckets) this.#prune(now);
+    if ((this.#operations & 255) === 0 || targetMap.size + [...normalized.keys()].filter((key) => !targetMap.has(key)).length > laneCap) this.#prune(now);
 
-    const missing = [...normalized.keys()].filter((key) => !this.#buckets.has(key)).length;
-    if (this.#buckets.size + missing > this.#maxBuckets) {
-      return { allowed: false, remaining: 0, retryAfterMs: Math.min(window, 1000), saturated: true };
+    const missing = [...normalized.keys()].filter((key) => !targetMap.has(key)).length;
+    if (targetMap.size + missing > laneCap) {
+      if (this.onCapacityAlert) { try { this.onCapacityAlert({ code: 'OUTAGE_QUOTA_STORE_CAPACITY', size: targetMap.size, maxBuckets: laneCap, at: new Date().toISOString() }); } catch {} }
+      return { allowed: false, remaining: 0, retryAfterMs: Math.min(window, 1000), saturated: true, alertCode: 'OUTAGE_QUOTA_STORE_CAPACITY' };
     }
 
     const prepared = [];
@@ -114,7 +141,7 @@ export class LocalQuotaStore {
     let retryAfterMs = 0;
     let remaining = Number.POSITIVE_INFINITY;
     for (const [key, limit] of normalized) {
-      const old = this.#buckets.get(key);
+      const old = targetMap.get(key);
       const tokens = old
         ? Math.min(limit, old.tokens + Math.max(0, now - old.updatedAt) * (limit / window))
         : limit;
@@ -142,7 +169,7 @@ export class LocalQuotaStore {
 
     remaining = Math.min(...prepared.map((bucket) => Math.max(0, Math.floor(bucket.chargedTokens))));
     for (const bucket of prepared) {
-      this.#buckets.set(bucket.key, {
+      targetMap.set(bucket.key, {
         tokens: bucket.chargedTokens,
         updatedAt: now,
         expiresAt: now + Math.max(60000, window * 3)

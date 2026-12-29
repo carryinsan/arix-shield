@@ -16,7 +16,7 @@ function safeAudience(value) {
 }
 
 /** Create a short-lived stateless ticket for the framework-independent Vercel Routing Middleware. */
-export function createEdgeClearanceTicket({ audience, pathPrefix = '/', methods = null, ttlMs = 120_000, now = Date.now(), secret = process.env.ARIX_MASTER_SECRET } = {}) {
+export function createEdgeClearanceTicket({ audience, pathPrefix = '/', methods = null, ttlMs = 120_000, now = Date.now(), secret = process.env.ARIX_EDGE_CLEARANCE_KEY || process.env.ARIX_MASTER_SECRET } = {}) {
   const aud = safeAudience(audience);
   const prefix = String(pathPrefix);
   if (!prefix.startsWith('/') || prefix.startsWith('//') || prefix.length > 512 || /[\r\n\u0000-\u001f]/.test(prefix)) throw new TypeError('Edge clearance pathPrefix must be a safe absolute path.');
@@ -31,7 +31,7 @@ export function createEdgeClearanceTicket({ audience, pathPrefix = '/', methods 
   return `${encoded}.${b64url(signature)}`;
 }
 
-export function verifyEdgeClearanceTicket(ticket, { audience, path, method, now = Date.now(), secret = process.env.ARIX_MASTER_SECRET } = {}) {
+export function verifyEdgeClearanceTicket(ticket, { audience, path, method, now = Date.now(), secret = process.env.ARIX_EDGE_CLEARANCE_KEY || process.env.ARIX_MASTER_SECRET } = {}) {
   if (typeof ticket !== 'string' || ticket.length > 4096 || !ticket.includes('.')) return false;
   const [encoded, supplied, extra] = ticket.split('.');
   if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded) || !supplied || extra !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(supplied)) return false;

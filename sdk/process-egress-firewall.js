@@ -1,3 +1,7 @@
+import http from 'node:http';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import { assertPublicIp } from './safe-fetch.js';
 import { arixSafeFetch } from './safe-fetch.js';
 
 const STATE_KEY = Symbol.for('arixshield.process-egress-firewall.v1');
@@ -131,4 +135,87 @@ export function installProcessEgressFirewall({
 
 export function processEgressFirewallStatus(target = globalThis) {
   return installations.get(target) || target?.[STATE_KEY] || Object.freeze({ installed: false, mode: 'disabled', active: false, intercepts: [], doesNotIntercept: [] });
+}
+
+
+const observedOutboundDomains = globalThis.__ARIX_OBSERVED_OUTBOUND_DOMAINS__ ??= new Map();
+
+export function recordObservedOutboundDomain(hostname, transport = 'fetch') {
+  const host = String(hostname || '').trim().toLowerCase();
+  if (!host || observedOutboundDomains.size > 2000 && !observedOutboundDomains.has(host)) return;
+  const prev = observedOutboundDomains.get(host) || { host, count: 0, transports: [], firstSeenAt: new Date().toISOString(), lastSeenAt: null };
+  prev.count += 1;
+  prev.lastSeenAt = new Date().toISOString();
+  if (!prev.transports.includes(transport)) prev.transports.push(transport);
+  observedOutboundDomains.set(host, prev);
+}
+
+export function getObservedOutboundDomains() {
+  return [...observedOutboundDomains.values()].sort((a, b) => b.count - a.count);
+}
+
+function isHostBlockedForHttpEgress(hostname, allowedDomains = null) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (isIP(host)) { try { assertPublicIp(host); } catch { return true; } }
+  if (Array.isArray(allowedDomains) && allowedDomains.length > 0) {
+    const normalized = allowedDomains.map((d) => String(d).trim().toLowerCase());
+    return !normalized.some((allowed) => host === allowed || (allowed.startsWith('*.') && host.endsWith(allowed.slice(1))));
+  }
+  return false;
+}
+
+/**
+ * Guards node:http and node:https request/get calls in addition to globalThis.fetch
+ * so rogue libraries using Node core HTTP modules cannot hit private/metadata IPs
+ * or unapproved external domains.
+ */
+export function installNodeHttpEgressGuard({ allowedDomains = null, allowedPorts = [443] } = {}) {
+  const origHttpReq = http.request;
+  const origHttpGet = http.get;
+  const origHttpsReq = https.request;
+  const origHttpsGet = https.get;
+  const ports = new Set(allowedPorts);
+
+  const checkTarget = (input, options, transportName) => {
+    let url = null;
+    let host = '';
+    let port = transportName === 'https' ? 443 : 80;
+    if (typeof input === 'string' || input instanceof URL) {
+      url = new URL(String(input));
+      host = url.hostname;
+      port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
+    } else if (input && typeof input === 'object') {
+      host = input.hostname || input.host || '';
+      port = Number(input.port || port);
+    }
+    if (typeof options === 'object' && options) {
+      if (!host) host = options.hostname || options.host || '';
+      if (options.port) port = Number(options.port);
+    }
+    host = String(host).split(':')[0];
+    if (isHostBlockedForHttpEgress(host, allowedDomains)) {
+      throw new Error(`ArixShield node:${transportName} egress firewall blocked destination "${host}".`);
+    }
+    if (ports.size > 0 && !ports.has(port)) {
+      throw new Error(`ArixShield node:${transportName} egress firewall blocked port ${port}.`);
+    }
+    recordObservedOutboundDomain(host, `node:${transportName}`);
+  };
+
+  http.request = function arixGuardedHttpRequest(input, options, cb) { checkTarget(input, options, 'http'); return origHttpReq.call(this, input, options, cb); };
+  http.get = function arixGuardedHttpGet(input, options, cb) { checkTarget(input, options, 'http'); return origHttpGet.call(this, input, options, cb); };
+  https.request = function arixGuardedHttpsRequest(input, options, cb) { checkTarget(input, options, 'https'); return origHttpsReq.call(this, input, options, cb); };
+  https.get = function arixGuardedHttpsGet(input, options, cb) { checkTarget(input, options, 'https'); return origHttpsGet.call(this, input, options, cb); };
+
+  return Object.freeze({
+    installed: true,
+    intercepts: ['node:http.request', 'node:http.get', 'node:https.request', 'node:https.get'],
+    restore() {
+      http.request = origHttpReq;
+      http.get = origHttpGet;
+      https.request = origHttpsReq;
+      https.get = origHttpsGet;
+    }
+  });
 }

@@ -1,8 +1,11 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getMasterSecret, randomToken } from './crypto-trap.js';
 
-function encryptionKey() {
-  return createHmac('sha256', getMasterSecret()).update('arixshield:totp-secret:v1').digest();
+function encryptionKey({ preferLegacyMaster = false } = {}) {
+  const dedicated = !preferLegacyMaster && typeof process.env.ARIX_ENCRYPTION_KEY === 'string' && Buffer.byteLength(process.env.ARIX_ENCRYPTION_KEY) >= 32
+    ? process.env.ARIX_ENCRYPTION_KEY
+    : null;
+  return createHmac('sha256', dedicated || getMasterSecret()).update('arixshield:totp-secret:v1').digest();
 }
 
 function base32Encode(buffer) {
@@ -45,8 +48,18 @@ export function decryptTotpSecret(record) {
   if (!record || record.version !== 1 || typeof record.iv !== 'string' || typeof record.ciphertext !== 'string' || typeof record.tag !== 'string') throw new Error('Stored TOTP secret is invalid.');
   const iv = Buffer.from(record.iv, 'base64url'); const ciphertext = Buffer.from(record.ciphertext, 'base64url'); const tag = Buffer.from(record.tag, 'base64url');
   if (iv.length !== 12 || tag.length !== 16 || ciphertext.length < 8 || ciphertext.length > 128) throw new Error('Stored TOTP secret is invalid.');
-  const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), iv); decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  const decryptWith = (key) => {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv); decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  };
+  try {
+    return decryptWith(encryptionKey({ preferLegacyMaster: false }));
+  } catch (error) {
+    if (typeof process.env.ARIX_ENCRYPTION_KEY === 'string' && Buffer.byteLength(process.env.ARIX_ENCRYPTION_KEY) >= 32) {
+      return decryptWith(encryptionKey({ preferLegacyMaster: true }));
+    }
+    throw error;
+  }
 }
 
 function codeAt(secret, counter) {

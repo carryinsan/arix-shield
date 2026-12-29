@@ -47,13 +47,20 @@ function readCookie(request, name) {
   return found || '';
 }
 
+async function getSubtle() {
+  if (globalThis.crypto?.subtle) return globalThis.crypto.subtle;
+  const nodeCrypto = await import('node:crypto');
+  return nodeCrypto.webcrypto.subtle;
+}
+
 async function verifyTicket(ticket, requestUrl, method, secret) {
   if (typeof ticket !== 'string' || ticket.length > 4096) return false;
   const parts = ticket.split('.');
   if (parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) || !/^[A-Za-z0-9_-]{43}$/.test(parts[1])) return false;
   try {
-    const rootKey = await crypto.subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, ['deriveKey']);
-    const hmacKey = await crypto.subtle.deriveKey(
+    const subtle = await getSubtle();
+    const rootKey = await subtle.importKey('raw', encoder.encode(secret), 'HKDF', false, ['deriveKey']);
+    const hmacKey = await subtle.deriveKey(
       { name: 'HKDF', hash: 'SHA-256', salt: SALT, info: INFO },
       rootKey,
       { name: 'HMAC', hash: 'SHA-256', length: 256 },
@@ -62,7 +69,7 @@ async function verifyTicket(ticket, requestUrl, method, secret) {
     );
     const payloadBytes = decodeBase64Url(parts[0]);
     const signature = decodeBase64Url(parts[1]);
-    const valid = await crypto.subtle.verify('HMAC', hmacKey, signature, encoder.encode(`${DOMAIN}.${parts[0]}`));
+    const valid = await subtle.verify('HMAC', hmacKey, signature, encoder.encode(`${DOMAIN}.${parts[0]}`));
     if (!valid) return false;
 
     const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
@@ -112,7 +119,9 @@ export function createEdgeClearanceProxy({ next, getEnv = () => process.env } = 
     const env = getEnv();
     if (env.ARIX_EDGE_PROOF_REQUIRED !== 'true' || isExcluded(requestUrl.pathname)) return next();
 
-    const secret = env.ARIX_MASTER_SECRET;
+    const secret = (typeof env.ARIX_EDGE_CLEARANCE_KEY === 'string' && encoder.encode(env.ARIX_EDGE_CLEARANCE_KEY).byteLength >= 32)
+      ? env.ARIX_EDGE_CLEARANCE_KEY
+      : env.ARIX_MASTER_SECRET;
     if (typeof secret !== 'string' || encoder.encode(secret).byteLength < 32) {
       return errorResponse(503, 'Edge origin proof is not configured.');
     }

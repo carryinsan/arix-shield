@@ -6,8 +6,8 @@ export async function dispatchIncidentAlert(webhookUrl, incident) {
   if (typeof webhookUrl !== 'string' || webhookUrl.length > 2048) throw new TypeError('Incident webhook URL is invalid.');
   const url = new URL(webhookUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Incident webhook must be a credential-free HTTPS URL.');
-  const secret = process.env.ARIX_MASTER_SECRET;
-  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw new Error('ARIX_MASTER_SECRET is required to sign incident webhooks.');
+  const secret = (typeof process.env.ARIX_WEBHOOK_KEY === 'string' && Buffer.byteLength(process.env.ARIX_WEBHOOK_KEY) >= 32) ? process.env.ARIX_WEBHOOK_KEY : process.env.ARIX_MASTER_SECRET;
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) throw new Error('ARIX_WEBHOOK_KEY or ARIX_MASTER_SECRET (>= 32 bytes) is required to sign incident webhooks.');
   const timestamp = String(Date.now());
   const body = JSON.stringify({ schema: 'arixshield.incident.v1', timestamp: new Date(Number(timestamp)).toISOString(), ...incident });
   const signature = createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');

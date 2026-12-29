@@ -8,6 +8,19 @@ import { checkIpReputation, verifyForwardConfirmedCrawler, verifyConfiguredProvi
 import { isActorBackedOff, banActorForHoneypot, recordRequestOutcome, sanitizeForensicEvent, recordThreatCorrelation } from './_lib/abuse.js';
 import { createInvisibleWatermarkMarker, createChameleonCanaryId, storeChameleonCanary, lookupChameleonCanary, storeChameleonExposedId, lookupChameleonCanaryByExposedId } from './_lib/watermark.js';
 import { verifyRuntimeIntegrity } from './_lib/integrity.js';
+import { checkPreRedisProjectBudget, reportHiveSignal, getHiveRisk } from './_lib/control-plane-guard.js';
+import { createAntibodyEngine, createSurgicalQuarantineEngine, createZeroRedisPreFilter } from './_lib/adaptive-defense.js';
+
+const hostedAdaptive = globalThis.__ARIX_HOSTED_ADAPTIVE__ ??= (() => {
+  const antibodyEngine = createAntibodyEngine();
+  const quarantineEngine = createSurgicalQuarantineEngine();
+  const zeroRedisPreFilter = createZeroRedisPreFilter({ antibodyEngine, quarantineEngine });
+  return { antibodyEngine, quarantineEngine, zeroRedisPreFilter };
+})();
+
+export function getHostedAdaptiveEngines() {
+  return hostedAdaptive;
+}
 
 const DATA_CENTER_ASNS = new Set(['16509', '14618', '14061', '63949', '16276', '24940', '20473', '9009']);
 const localApiKeyCache = globalThis.__ARIX_LOCAL_API_KEY_CACHE__ ??= new Map();
@@ -177,7 +190,24 @@ export async function buildBrowserVisitQuotaDimensions(project, thumbprint, req)
 async function browserVisit(body, req, res, mapping, project, inspection) {
   let effectiveInspection = inspection;
   const origin = req.headers?.origin;
-  if (body.action === 'clearance-key') {
+  if (body.action === 'client-config') {
+      const policy = project.policy || {};
+      const hive = policy.hiveImmunityEnabled !== false ? await getHiveRisk(networkPrefix || network.ip) : { riskScore: 0, recommendedAction: 'ALLOW' };
+      return sendJson(res, 200, {
+        ok: true,
+        projectId: project.id,
+        serverTimeMs: Date.now(),
+        policy: {
+          mode: policy.mode || 'ENFORCE',
+          panicMode: policy.panicMode === true,
+          skimmerGuardEnabled: policy.skimmerGuardEnabled !== false,
+          protectedPaths: Array.isArray(policy.protectedPaths) ? policy.protectedPaths : [],
+          allowedSkimmerDomains: Array.isArray(policy.allowedSkimmerDomains) ? policy.allowedSkimmerDomains : []
+        },
+        hiveFriction: hive.recommendedAction
+      });
+    }
+    if (body.action === 'clearance-key') {
     if (!isProjectOriginAllowed(project, origin)) return sendJson(res, 403, { error: 'Browser origin is not registered for this project.' });
     const proofResult = await verifyDpopProof({ proof: req.headers?.['x-arix-pop'], method: req.method, url: requestUrl(req), projectId: project.id, redisGetSet: setString });
     if (!proofResult.valid) return sendJson(res, 401, { error: 'Browser proof-of-possession failed.' });
@@ -324,6 +354,7 @@ async function serverEvent(body, req, res) {
   const actionQuota = await rateLimit({ key: `arix:server-action:${action}:${project.id}:${resolved.hash}`, algorithm: 'TOKEN_BUCKET', limit: actionLimits[action] || 300, windowMs: 60000 });
   if (!actionQuota.allowed) return sendJson(res, 429, { error: `ArixShield ${action} quota exceeded.` }, { 'Retry-After': String(Math.max(1, Math.ceil(actionQuota.retryAfterMs / 1000))) });
   if (body.action === 'honeypot') {
+    if (project.policy?.hiveImmunityEnabled !== false && body.ip) { await reportHiveSignal(String(body.ip), { weight: 30, category: 'HONEYPOT_HIT' }).catch(() => {}); }
     const path = String(body.path || '/').split('?')[0].slice(0, 180);
     const mirage = await trapMirage(project.id, path, 'HONEYPOT_ROUTE');
     const actorId = String(body.actorId || 'anonymous').slice(0, 180);
@@ -584,6 +615,7 @@ async function serverEvent(body, req, res) {
 }
 
 async function handler(req, res) {
+  if (typeof res?.setHeader === 'function') res.setHeader('X-Arix-Server-Time', String(Date.now()));
   const integrity = await verifyRuntimeIntegrity();
   if (!integrity.ok) return sendJson(res, 503, { error: 'Runtime integrity verification failed.', code: 'RUNTIME_INTEGRITY_FAILURE', issues: integrity.issues });
   if (req.method === 'OPTIONS') {
@@ -601,6 +633,12 @@ async function handler(req, res) {
     const validServerKeyShape = typeof serverKeyHeader === 'string' && /^ARIX_SECRET_[A-Za-z0-9_-]{8,}$/.test(serverKeyHeader) && serverKeyHeader.length <= 160;
     const validBrowserKeyShape = typeof browserKeyHeader === 'string' && /^ARIX_(?:LIVE|CANARY)_[A-Za-z0-9_-]{8,}$/.test(browserKeyHeader) && browserKeyHeader.length <= 160;
     if (!validServerKeyShape && !validBrowserKeyShape) return sendJson(res, 401, { error: 'A valid ArixShield key is required.' });
+    const budgetKey = validServerKeyShape ? `srv:${serverKeyHeader.slice(-16)}` : `pub:${browserKeyHeader.slice(-16)}`;
+    const cpBudget = checkPreRedisProjectBudget(budgetKey, { limit: Number(process.env.ARIX_CP_PROJECT_BUDGET_PER_MINUTE || 3000) });
+    if (!cpBudget.allowed) {
+      res.setHeader('Retry-After', String(Math.ceil(cpBudget.retryAfterMs / 1000)));
+      return sendJson(res, 429, { error: 'Project control-plane budget temporarily exceeded.', retryAfterMs: cpBudget.retryAfterMs });
+    }
     const contentLengthHeader = req.headers?.['content-length'];
     if (contentLengthHeader !== undefined) {
       if (!/^\d{1,10}$/.test(String(contentLengthHeader))) return sendJson(res, 400, { error: 'Invalid Content-Length header.' });
@@ -616,6 +654,21 @@ async function handler(req, res) {
     // Never pre-body hard-block by ingress IP: this endpoint serves users behind
     // shared carrier/office/VPN addresses. Actor bans are evaluated after auth.
     const body = await readJson(req, 36000);
+    const adaptiveRoute = String(body?.path || req.url || '/api/shield').split('?')[0];
+    const preFilter = hostedAdaptive.zeroRedisPreFilter.inspectBeforeRedis({
+      headers: req.headers || {},
+      route: adaptiveRoute,
+      body: body || null,
+      isAdmin: false,
+      mfaVerified: false
+    });
+    if (preFilter.dropBeforeRedis) {
+      return sendJson(res, preFilter.status || 403, {
+        error: 'Request blocked by ArixShield adaptive defense.',
+        code: preFilter.reason,
+        ...(preFilter.divertTo ? { divertTo: preFilter.divertTo } : {})
+      });
+    }
     if (['server-event', 'get-policy', 'check-limit', 'check-abuse', 'check-reputation', 'record-outcome', 'honeypot', 'watermark-material', 'register-chameleon-id', 'consume-clearance', 'consume-dpop', 'consume-flow', 'acquire-concurrency', 'release-concurrency', 'record-cost'].includes(body.action)) return await serverEvent(body, req, res);
 
     const apiKey = req.headers?.['x-arix-key'];
@@ -626,6 +679,7 @@ async function handler(req, res) {
 
     if (resolved.mapping.type === 'canary' || apiKey.startsWith('ARIX_CANARY_')) {
       if (project.policy?.deceptionEnabled === false) return sendJson(res, 401, { error: 'Canary key detected.' });
+      hostedAdaptive.antibodyEngine.learnFromConfirmedAttack({ headers: req.headers || {}, route: adaptiveRoute, body: body || null, reason: 'CANARY_KEY_USED' });
       const mirage = await trapMirage(project.id, req.url || '/', 'CANARY_KEY_USED');
       const hints = getNetworkHints(req);
       await recordProjectEvent(project.id, { type: 'TRAPPED_HACKER', blocked: true, reason: 'CANARY_KEY_USED', timestamp: new Date().toISOString(), ip: hints.ip, country: hints.country, asn: hints.asn, path: String(req.url).slice(0, 160), mirage: mirage.data }, { threat: true });

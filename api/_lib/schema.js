@@ -87,6 +87,9 @@ export function compileOpenApiRequestSchema(document, method, pathname) {
   };
 }
 
+const SAFE_OPENAPI_MULTI_FILTER_KEYS = new Set(['tag', 'tags', 'category', 'categories', 'filter', 'filters', 'color', 'colors', 'size', 'sizes', 'brand', 'brands', 'status', 'type', 'types', 'sort', 'field', 'fields', 'include', 'exclude', 'label', 'labels', 'genre', 'genres', 'facet', 'facets', 'attr', 'attrs', 'option', 'options']);
+const MAX_SAFE_OPENAPI_MULTI_FILTER_VALUES = 50;
+
 function convertParameterValue(raw, schema) {
   if (schema?.type === 'integer') return /^-?\d+$/.test(String(raw)) ? Number(raw) : raw;
   if (schema?.type === 'number') return String(raw).trim() !== '' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
@@ -107,7 +110,19 @@ export function validateOpenApiRequest(document, { method = 'GET', url = '/', he
     if (parameter.in === 'path') raw = route.pathParams[parameter.name];
     else if (parameter.in === 'query') {
       const values = parsed.searchParams.getAll(parameter.name);
+      const isSafeMultiFilter = SAFE_OPENAPI_MULTI_FILTER_KEYS.has(String(parameter.name || '').toLowerCase());
       if (parameter.schema.type === 'array') raw = values.length ? values.flatMap((value) => parameter.explode ? [value] : value.split(',')) : undefined;
+      else if (values.length > 1 && isSafeMultiFilter && (!parameter.schema.type || parameter.schema.type === 'string')) {
+        if (values.length > MAX_SAFE_OPENAPI_MULTI_FILTER_VALUES) {
+          errors.push(`query.${parameter.name}: exceeds maximum ${MAX_SAFE_OPENAPI_MULTI_FILTER_VALUES} repeated filter values`);
+          continue;
+        }
+        for (let idx = 0; idx < values.length; idx++) {
+          const itemConverted = convertParameterValue(values[idx], parameter.schema);
+          errors.push(...validateJsonSchema(itemConverted, parameter.schema, `query.${parameter.name}[${idx}]`).errors);
+        }
+        continue;
+      }
       else if (values.length > 1) { errors.push(`query.${parameter.name}: duplicate parameter is not declared as an array`); continue; }
       else raw = values[0];
     } else raw = headerGet(parameter.name);

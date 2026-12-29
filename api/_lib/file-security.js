@@ -1,7 +1,7 @@
 import { inflateRawSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-const DEFAULTS = Object.freeze({ maxEntries: 64, maxUncompressedBytes: 25 * 1024 * 1024, maxEntryBytes: 10 * 1024 * 1024, maxRatio: 25, maxImagePixels: 25_000_000, maxImageDimension: 8192 });
+const DEFAULTS = Object.freeze({ maxEntries: 256, maxUncompressedBytes: 25 * 1024 * 1024, maxEntryBytes: 10 * 1024 * 1024, maxRatio: 25, ratioMinUncompressedBytes: 10 * 1024 * 1024, maxImagePixels: 25_000_000, maxImageDimension: 8192 });
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -54,6 +54,22 @@ export function inspectImageHeader(input, options = {}) {
     }
     return { safe: false, reason: 'JPEG_DIMENSIONS_NOT_FOUND' };
   }
+  if (buffer.length >= 16 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    const chunk = buffer.toString('ascii', 12, 16);
+    if (chunk === 'VP8 ' && buffer.length >= 30 && buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      return dimensions(buffer.readUInt16LE(26) & 0x3fff, buffer.readUInt16LE(28) & 0x3fff, limits);
+    }
+    if (chunk === 'VP8L' && buffer.length >= 25 && buffer[20] === 0x2f) {
+      const bits = buffer.readUInt32LE(21);
+      return dimensions((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1, limits);
+    }
+    if (chunk === 'VP8X' && buffer.length >= 30) {
+      const width = 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16));
+      const height = 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16));
+      return dimensions(width, height, limits);
+    }
+    return { safe: false, reason: 'WEBP_HEADER_INVALID' };
+  }
   return { safe: false, reason: 'UNSUPPORTED_IMAGE_FORMAT' };
 }
 
@@ -65,6 +81,8 @@ function safeArchivePath(name) {
 }
 
 
+const SAFE_ZIP_EXTRA_FIELD_IDS = new Set([0x0001, 0x5455, 0x5855, 0x6375, 0x7075, 0x7875]);
+
 function safeZipExtraFields(buffer, offset, length) {
   const end = offset + length;
   if (end > buffer.length) return false;
@@ -73,7 +91,18 @@ function safeZipExtraFields(buffer, offset, length) {
     const id = buffer.readUInt16LE(offset);
     const size = buffer.readUInt16LE(offset + 2);
     offset += 4;
-    if (offset + size > end || id === 0x0001 || id === 0x7075 || id === 0x6375) return false;
+    if (offset + size > end) return false;
+    if (!SAFE_ZIP_EXTRA_FIELD_IDS.has(id)) return false;
+    if (id === 0x7075 && size >= 5) {
+      // Info-ZIP Unicode Path Extra Field: version (1 byte) + NameCRC32 (4 bytes) + UTF-8 path
+      if (buffer[offset] !== 1) return false;
+      try {
+        const unicodeName = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(offset + 5, offset + size));
+        if (!safeArchivePath(unicodeName) || /[\u0000-\u001f\u007f]/.test(unicodeName)) return false;
+      } catch {
+        return false;
+      }
+    }
     offset += size;
   }
   return offset === end;
@@ -148,7 +177,8 @@ export function inspectZipBuffer(input, options = {}) {
     if (!safeArchivePath(name)) return { safe: false, reason: 'ZIP_PATH_TRAVERSAL', entry: name, entries };
     if (unixMode === 0o120000) return { safe: false, reason: 'ZIP_SYMLINK', entry: name, entries };
     if ((flags & 1) !== 0 || ![0, 8].includes(method)) return { safe: false, reason: 'ZIP_ENCRYPTED_OR_UNSUPPORTED_COMPRESSION', entry: name, entries };
-    if (uncompressedSize > limits.maxEntryBytes || compressedSize > buffer.length || (compressedSize === 0 ? uncompressedSize > 0 : uncompressedSize / compressedSize > limits.maxRatio)) return { safe: false, reason: 'ZIP_ENTRY_EXPANSION_LIMIT', entry: name, entries };
+    const ratioExceeded = compressedSize === 0 ? uncompressedSize > 0 : ((uncompressedSize > limits.ratioMinUncompressedBytes && (uncompressedSize / compressedSize) > limits.maxRatio) || (uncompressedSize / compressedSize) > 500);
+    if (uncompressedSize > limits.maxEntryBytes || compressedSize > buffer.length || ratioExceeded) return { safe: false, reason: 'ZIP_ENTRY_EXPANSION_LIMIT', entry: name, entries };
     totalUncompressed += uncompressedSize;
     if (totalUncompressed > limits.maxUncompressedBytes) return { safe: false, reason: 'ZIP_TOTAL_EXPANSION_LIMIT', entry: name, entries };
     if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== 0x04034b50) return { safe: false, reason: 'ZIP_LOCAL_HEADER_INVALID', entry: name, entries };
