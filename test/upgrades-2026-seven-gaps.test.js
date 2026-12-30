@@ -431,6 +431,7 @@ test('Production Fix: POST /api/telemetry action=toggle-mode switches OBSERVE <-
   await setString(`arix:owner-project:${ownerId}`, projectId);
 
   const mockReqBase = {
+    socket: { encrypted: true, remoteAddress: '203.0.113.10' },
     headers: {
       host: 'arix-shield.vercel.app',
       origin: 'https://arix-shield.vercel.app',
@@ -455,10 +456,11 @@ test('Production Fix: POST /api/telemetry action=toggle-mode switches OBSERVE <-
     const req = {
       method: 'POST',
       url: '/api/telemetry',
+      socket: mockReqBase.socket,
       headers: {
         ...mockReqBase.headers,
         'content-type': 'application/json',
-        cookie: `__Host-arix_session=${session.token}`
+        cookie: `__Host-arix_session=${session.token}; arix_session=${session.token}`
       },
       rawBody: Buffer.from(bodyStr),
       body: JSON.parse(bodyStr),

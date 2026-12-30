@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 153,
-  "rootDigest": "a17b13a80634d8158ea22b91d3c2f5cb0fc7ca618f46b94b7c632ef22e18b5a5",
+  "rootDigest": "d69113b3a25bf2e76be009ffb00f6538f806e23c83fa6d150e50b9746fdbca6d",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -607,7 +607,7 @@
     },
     {
       "path": "test/upgrades-2026-seven-gaps.test.js",
-      "sha256": "f2767c14a4cc75625ca4839954c1a1dc8bfe42cf951f40197e2235f0b4c6accc"
+      "sha256": "06e74e4e92fc5e9597ed4a1fb116e4f04ff2c507a0ab48ad7a09f12a6459b445"
     },
     {
       "path": "test/vercel-routing-middleware.test.js",
