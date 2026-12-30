@@ -227,19 +227,23 @@ async function handler(req, res) {
     if (body.action === 'toggle-mode') {
       const requested = String(body.mode || '').toUpperCase();
       const targetMode = (requested === 'OBSERVE' || requested === 'DRY_RUN') ? 'DRY_RUN' : 'ENFORCE';
-      const nextPolicy = { ...(project.policy || {}), mode: targetMode };
-      const committed = await commitPolicyUpdate({
+      const previousPolicy = { ...(project.policy || {}) };
+      const nextPolicy = { ...previousPolicy, mode: targetMode };
+      const saved = await persistAuditedPolicyChange({
         project,
         auth,
+        previousPolicy,
         nextPolicy,
-        changedFields: ['mode'],
         auditType: targetMode === 'ENFORCE' ? 'POLICY_SWITCHED_TO_ENFORCE' : 'POLICY_SWITCHED_TO_OBSERVE'
       });
+      if (!saved.ok) {
+        return sendJson(res, 503, { error: 'Protection mode updated, but audit-chain confirmation failed.', saved: true, auditRecorded: false, policy: nextPolicy });
+      }
       return sendJson(res, 200, {
         ok: true,
         mode: targetMode === 'DRY_RUN' ? 'OBSERVE' : 'ENFORCE',
         policy: nextPolicy,
-        auditRecorded: committed.auditRecorded
+        auditRecorded: true
       });
     }
 

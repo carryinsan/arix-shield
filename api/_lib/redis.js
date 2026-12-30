@@ -29,7 +29,7 @@ function secondaryRedisEndpoint() {
 }
 function redisTimeoutMs() {
   const configured = Number(process.env.ARIX_REDIS_TIMEOUT_MS);
-  return Number.isFinite(configured) && configured >= 250 && configured <= 15_000 ? Math.floor(configured) : 2500;
+  return Number.isFinite(configured) && configured >= 250 && configured <= 15_000 ? Math.floor(configured) : 4500;
 }
 function redisConfigured() {
   if (redisEndpoint()) return true;
@@ -65,13 +65,18 @@ async function command(parts) {
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
   const timeoutMs = redisTimeoutMs();
-  const execOn = ({ base, token }) => runWithCircuit(`redis:${base}`, async (signal) => {
-    const response = await fetch(base, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(parts), signal });
-    if (!response.ok) throw new Error(`Upstash Redis REST request failed (${response.status}).`);
-    const payload = await response.json();
-    if (Object.hasOwn(payload, 'error')) throw new Error(`Upstash Redis error: ${String(payload.error).slice(0, 240)}`);
-    return payload.result;
-  }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 10000, failureThreshold: 3 });
+  const execOn = async ({ base, token }) => {
+    const outcome = await runWithCircuit(`redis:${base}`, async (signal) => {
+      const response = await fetch(base, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(parts), signal });
+      if (response.status >= 500 || response.status === 429) throw new Error(`Upstash Redis REST request failed (${response.status}).`);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) return { __appError: `Upstash Redis REST request failed (${response.status}): ${String(payload?.error || '').slice(0, 180)}` };
+      if (payload && Object.hasOwn(payload, 'error')) return { __appError: `Upstash Redis error: ${String(payload.error).slice(0, 240)}` };
+      return { value: payload?.result };
+    }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 3000, failureThreshold: 5 });
+    if (outcome && Object.hasOwn(outcome, '__appError')) throw new Error(outcome.__appError);
+    return outcome?.value;
+  };
   try {
     return await execOn(endpoint);
   } catch (primaryError) {
@@ -90,13 +95,22 @@ async function pipeline(commands) {
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
   const timeoutMs = redisTimeoutMs();
-  const execOn = ({ base, token }) => runWithCircuit(`redis:${base}`, async (signal) => {
-    const response = await fetch(`${base}/pipeline`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(commands), signal });
-    if (!response.ok) throw new Error(`Upstash pipeline failed (${response.status}).`);
-    const rows = await response.json();
-    if (!Array.isArray(rows)) throw new Error('Unexpected Upstash pipeline response.');
-    return rows.map((row) => { if (row && Object.hasOwn(row, 'error')) throw new Error(`Upstash Redis error: ${String(row.error).slice(0, 240)}`); return row?.result; });
-  }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 10000, failureThreshold: 3 });
+  const execOn = async ({ base, token }) => {
+    const outcome = await runWithCircuit(`redis:${base}`, async (signal) => {
+      const response = await fetch(`${base}/pipeline`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(commands), signal });
+      if (response.status >= 500 || response.status === 429) throw new Error(`Upstash pipeline failed (${response.status}).`);
+      const rows = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(rows)) return { __appError: `Upstash pipeline failed (${response.status}).` };
+      const mapped = [];
+      for (const row of rows) {
+        if (row && Object.hasOwn(row, 'error')) return { __appError: `Upstash Redis error: ${String(row.error).slice(0, 240)}` };
+        mapped.push(row?.result);
+      }
+      return { value: mapped };
+    }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 3000, failureThreshold: 5 });
+    if (outcome && Object.hasOwn(outcome, '__appError')) throw new Error(outcome.__appError);
+    return outcome?.value;
+  };
   try {
     return await execOn(endpoint);
   } catch (primaryError) {

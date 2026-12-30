@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 153,
-  "rootDigest": "7c0cf634a3863ed022dc8ca91a76f1af5b2287012cadeca67294a5a86623026f",
+  "rootDigest": "a17b13a80634d8158ea22b91d3c2f5cb0fc7ca618f46b94b7c632ef22e18b5a5",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -171,7 +171,7 @@
     },
     {
       "path": "api/_lib/redis.js",
-      "sha256": "b0b523b4b6667c56d4821c79d606ed9363049271e1b4746a72d80d424365d6e0"
+      "sha256": "554cb0f5f3c596290bc902d7b3cf1958d6df92ef90d8fa84acc4da2dcd6c1bdf"
     },
     {
       "path": "api/_lib/reputation.js",
@@ -275,7 +275,7 @@
     },
     {
       "path": "api/telemetry.js",
-      "sha256": "c3b55546d34f75f152f03238a79e3aa9afa73ffffe22c9de612fa2b559445af2"
+      "sha256": "538df74767285deca5457db5ed6d46d63e28b6c3e33dbde630f26f0fa1cab4d0"
     },
     {
       "path": "edge/gateway.mjs",
@@ -607,7 +607,7 @@
     },
     {
       "path": "test/upgrades-2026-seven-gaps.test.js",
-      "sha256": "479ff4a14ebd6c1c292cf44ea457215b7bdbe31e8971999cc16032386deec72d"
+      "sha256": "f2767c14a4cc75625ca4839954c1a1dc8bfe42cf951f40197e2235f0b4c6accc"
     },
     {
       "path": "test/vercel-routing-middleware.test.js",

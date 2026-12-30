@@ -411,3 +411,74 @@ test('Fix 4: Alias-aware & dynamic-import-aware DB client AST audit catches bypa
   const benign = auditJsSourceForDirectDb('// const DB = PrismaClient; new DB()\nconst doc = \"new Pool()\";');
   assert.equal(benign.length, 0);
 });
+
+test('Production Fix: POST /api/telemetry action=toggle-mode switches OBSERVE <-> ENFORCE with HTTP 200 and auditRecorded=true', async () => {
+  const { default: telemetryHandler } = await import('../api/telemetry.js');
+  const { setJson, setString } = await import('../api/_lib/redis.js');
+  const { createSession } = await import('../api/_lib/session.js');
+
+  const ownerId = `usr_toggle_${Date.now()}`;
+  const projectId = `prj_toggle_${Date.now()}`;
+  await setJson(`arix:user:${ownerId}`, { id: ownerId, name: 'Admin', email: 'admin@example.com' });
+  await setJson(`arix:project:${projectId}`, {
+    id: projectId,
+    ownerId,
+    name: 'Toggle Test',
+    origin: 'https://app.example.com',
+    allowedOrigins: ['https://app.example.com'],
+    policy: { mode: 'DRY_RUN', rateLimitPerMinute: 120 }
+  });
+  await setString(`arix:owner-project:${ownerId}`, projectId);
+
+  const mockReqBase = {
+    headers: {
+      host: 'arix-shield.vercel.app',
+      origin: 'https://arix-shield.vercel.app',
+      'x-forwarded-proto': 'https',
+      'user-agent': 'ArixTest/1.0'
+    }
+  };
+  const session = await createSession(ownerId, projectId, mockReqBase);
+
+  const callToggle = async (mode) => {
+    const bodyStr = JSON.stringify({ action: 'toggle-mode', mode });
+    let statusCode = 0;
+    let bodyOut = '';
+    const res = {
+      headers: {},
+      setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+      getHeader(k) { return this.headers[k.toLowerCase()]; },
+      removeHeader(k) { delete this.headers[k.toLowerCase()]; },
+      writeHead(code, hdrs) { statusCode = code; if (hdrs) Object.assign(this.headers, hdrs); },
+      end(chunk) { if (chunk) bodyOut += String(chunk); }
+    };
+    const req = {
+      method: 'POST',
+      url: '/api/telemetry',
+      headers: {
+        ...mockReqBase.headers,
+        'content-type': 'application/json',
+        cookie: `__Host-arix_session=${session.token}`
+      },
+      rawBody: Buffer.from(bodyStr),
+      body: JSON.parse(bodyStr),
+      async *[Symbol.asyncIterator]() { yield Buffer.from(bodyStr); }
+    };
+    await telemetryHandler(req, res);
+    return { status: res.statusCode || statusCode, json: JSON.parse(bodyOut || '{}') };
+  };
+
+  const rEnforce = await callToggle('ENFORCE');
+  assert.equal(rEnforce.status, 200);
+  assert.equal(rEnforce.json.ok, true);
+  assert.equal(rEnforce.json.mode, 'ENFORCE');
+  assert.equal(rEnforce.json.policy.mode, 'ENFORCE');
+  assert.equal(rEnforce.json.auditRecorded, true);
+
+  const rObserve = await callToggle('OBSERVE');
+  assert.equal(rObserve.status, 200);
+  assert.equal(rObserve.json.ok, true);
+  assert.equal(rObserve.json.mode, 'OBSERVE');
+  assert.equal(rObserve.json.policy.mode, 'DRY_RUN');
+  assert.equal(rObserve.json.auditRecorded, true);
+});
