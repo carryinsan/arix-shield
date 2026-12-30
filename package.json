@@ -23,7 +23,8 @@
     "attest:host:strict": "node scripts/attest-host.mjs --strict",
     "state": "node state/replicated-state-server.mjs",
     "egress:firewall": "node scripts/generate-egress-firewall.mjs",
-    "provision:host": "node scripts/bootstrap-host.mjs"
+    "provision:host": "node scripts/bootstrap-host.mjs",
+    "verify:invariants": "node scripts/verify-invariants.mjs"
   },
   "exports": {
     ".": "./sdk/node.js",
@@ -69,7 +70,11 @@
     "./control-plane-guard": "./api/_lib/control-plane-guard.js",
     "./storyteller": "./api/_lib/storyteller.js",
     "./adaptive-defense": "./api/_lib/adaptive-defense.js",
-    "./surface-guards": "./api/_lib/surface-guards.js"
+    "./surface-guards": "./api/_lib/surface-guards.js",
+    "./runtime-membrane": "./api/_lib/runtime-membrane.js",
+    "./conservation-guard": "./api/_lib/conservation-guard.js",
+    "./perimeter-layers": "./api/_lib/perimeter-layers.js",
+    "./bootstrap-lock": "./sdk/bootstrap-lock.js"
   },
   "dependencies": {
     "@vercel/functions": "3.10.5"

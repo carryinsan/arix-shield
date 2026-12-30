@@ -2,8 +2,8 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 138,
-  "rootDigest": "c606d9fd716ad681bedb724ac630808274a333b4038faf8194cfbe527dafbbc7",
+  "fileCount": 145,
+  "rootDigest": "04db830668c58d855ee33d4101ecac78c840bb2a73407c8583dacfcd1c7afbd9",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -60,6 +60,10 @@
     {
       "path": "api/_lib/config-compiler.js",
       "sha256": "678e9b69a13eda9abf0246bcffe6710bbd46ea005fa6dbaf98c8d860a2f4444a"
+    },
+    {
+      "path": "api/_lib/conservation-guard.js",
+      "sha256": "19c3d77d5ba4abcd12d7468dbc7f5ba7c667d38daf4f2686ac68a2f637c062a6"
     },
     {
       "path": "api/_lib/control-plane-guard.js",
@@ -142,6 +146,10 @@
       "sha256": "76bf442c0116d7287ed5b4b2d8fdc6423b3e2d10c19dec95428d94b73132eb43"
     },
     {
+      "path": "api/_lib/perimeter-layers.js",
+      "sha256": "7c45def3008f192d00e339b846412010422dbd074c752f25417db122f5525c7a"
+    },
+    {
       "path": "api/_lib/positive-contract.js",
       "sha256": "5ea6687f6c969e9429e33e643d3e07e8b0ae93b14939966efbe6a3c36ced86ab"
     },
@@ -164,6 +172,10 @@
     {
       "path": "api/_lib/runtime-guard.js",
       "sha256": "8c236c5eddc5c6cec51cf02b00c2d4fb792d5827c0b421f1800fe3ae3e3e413a"
+    },
+    {
+      "path": "api/_lib/runtime-membrane.js",
+      "sha256": "cbc3a898f1196becf221e27cadd8208681e22b930b52a09dd7dfc644438162b2"
     },
     {
       "path": "api/_lib/schema.js",
@@ -279,7 +291,7 @@
     },
     {
       "path": "public/arix-client.js",
-      "sha256": "c90879fbd0d6fb9a62a7588cd6adb986d3e9e178b11728dc64913b9d76e83434"
+      "sha256": "ba5a30fae99683d5ff47f9fb417d133c3310227dff9ec08e7eb7de4cd973cc28"
     },
     {
       "path": "public/dashboard.html",
@@ -362,6 +374,14 @@
       "sha256": "a71b73bac643b2047259261847906484ae26d81f2d3bdf4117e5fe30521f90ca"
     },
     {
+      "path": "scripts/verify-invariants.mjs",
+      "sha256": "0a6dca1776e5311efda0317cb5d91b3593e25a015f2fffd159a2487388757f10"
+    },
+    {
+      "path": "sdk/bootstrap-lock.js",
+      "sha256": "87be6b82dfbe4cca36100aa200050785f638d6ba817d7c0dd9ca2ea5ff12ed08"
+    },
+    {
       "path": "sdk/context-internal.js",
       "sha256": "0b84da15178c467aa7cdeb9423a6aa9e7c25c98dfefbe4a5ea2b25f698338d44"
     },
@@ -391,7 +411,7 @@
     },
     {
       "path": "sdk/node.js",
-      "sha256": "83613c0d366d5dbb422a40cf4a1b7ef7a1edc6243278ba8ac9db035606fda494"
+      "sha256": "eb72cb091f4802cfbfcd5a6a123d1ce42d9980ee946ecc8e0b10261faf176ca0"
     },
     {
       "path": "sdk/process-egress-firewall.js",
@@ -486,6 +506,10 @@
       "sha256": "63fcf5994fbc7b72285db77601d03cd795459c1a5f63cccd2dc17ebc8e3a9408"
     },
     {
+      "path": "test/hardening-26-layer-redteam.test.js",
+      "sha256": "7a73481e1fb1339ff84aadc7e370743b82bc2be433b7ccc332502d9da1fe75c4"
+    },
+    {
       "path": "test/hardening-regressions.test.js",
       "sha256": "4e3521bb59eec5cb80b490418137a6f63bc3679a27a32c103af1afc142beffa0"
     },
@@ -500,6 +524,10 @@
     {
       "path": "test/independent-audit-followup.test.js",
       "sha256": "39346b06536037fcc5fdfc93205278d77e3a4a5ab1de8ffaf675966f4c323f9b"
+    },
+    {
+      "path": "test/invariant-26-layer-architecture.test.js",
+      "sha256": "8fe2166f704b9ebd1663eb3b3994e56a018998ce3a01189553bec5636d11c5ee"
     },
     {
       "path": "test/local-rate-limit-isolation.test.js",

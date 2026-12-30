@@ -22,6 +22,49 @@ import { validateClearanceRequest, routeRequiresClearance, quotaDimensions, make
 import { validatePayloadSchema, isOpenApiOperation } from '../api/_lib/schema.js';
 import { watermarkPayloadWithMarker, spliceCanaryRow, getChameleonRowIdentifier } from '../api/_lib/watermark.js';
 import { findOwnershipMismatch, sealResourceIdsInPayload } from '../api/_lib/crypto-trap.js';
+import {
+  createCapabilityMembrane,
+  createWorkflowStateMachine,
+  runWithTaintContext,
+  getContextTaint,
+  taint,
+  assertUntaintedForSink,
+  createSinkApprovalIssuer,
+  createQueryAstPinner,
+  createPrototypeGuard,
+  validateInboundContentEncoding,
+  validateCanonicalHttpHeaders,
+  parseCanonicalJsonFrozen
+} from '../api/_lib/runtime-membrane.js';
+import {
+  createSecretBroker,
+  inspectDnsLookup,
+  createBlastRadiusCeiling,
+  computeActionPayloadChallenge,
+  createSyncMutexBarrier,
+  assertAccountingConservation,
+  quantizeResponseTiming,
+  sealEastWestEnvelope,
+  openEastWestEnvelope,
+  createPersistedQueryGate
+} from '../api/_lib/conservation-guard.js';
+import {
+  createRollingEpochSealer,
+  createPolymorphicCanaryEngine,
+  createVirtualPatchEngine,
+  createSlowAndLowGraph,
+  createShadowTwinRouter,
+  createVendorMicroLeaseManager,
+  createOAuthConsentFirewall,
+  verifyClientOriginAttestation,
+  evaluateSurfaceLifecycle,
+  evaluateFleetPeerParity,
+  createAiComputeGuard,
+  createSignedPentestVerifier,
+  evaluateThreeTierDecision,
+  createMicroContainmentEngine,
+  createOffHostAuditStream
+} from '../api/_lib/perimeter-layers.js';
 
 const quotaLeases = new Map(); const policyCache = new Map(); const lkgPolicyCache = new Map(); const LKG_POLICY_TTL_MS = 300_000; const securitySnapshotCache = new Map(); const reputationCache = new Map(); const keyEpochCache = new Map();
 const DATA_CENTER_ASNS = new Set(['16509', '14618', '14061', '63949', '16276', '24940', '20473', '9009']);
@@ -610,6 +653,8 @@ export function arixProtect(options = {}) {
     responseDlp = true,
     strictProductionDefaults = false,
     preset = 'standard',
+    allowBrotli = false,
+    canonicalJson = true,
     ...middlewareOptions
   } = options;
 
@@ -629,7 +674,88 @@ export function arixProtect(options = {}) {
   const breathingShield = options.breathingShield || createElasticBreathingShield();
   const zeroRedisPreFilter = createZeroRedisPreFilter({ antibodyEngine, quarantineEngine });
 
-  return async function arixUniversalProtection(req, res, next) {
+  // Auto-wired 26-Layer Invariant Engines (0% FP: shadow-by-default for learnable manifests, deterministic Tier-1 blocks)
+  const layerSecret = typeof options.layerSecret === 'string' && options.layerSecret.length >= 32
+    ? options.layerSecret
+    : (typeof options.serverKey === 'string' && options.serverKey.length >= 32 ? options.serverKey : null);
+  const capabilityMembrane = options.capabilityMembrane || createCapabilityMembrane({
+    mode: options.capabilityMode === 'enforce' ? 'enforce' : 'shadow',
+    secret: layerSecret,
+    manifest: options.capabilityManifest || {}
+  });
+  const rollingEpochSealer = options.rollingEpochSealer || createRollingEpochSealer({ secret: layerSecret, epochWindowMs: options.epochWindowMs || 900_000 });
+  const workflowStateMachine = options.workflowStateMachine || createWorkflowStateMachine({ secret: layerSecret, transitions: options.workflowTransitions || {} });
+  const sinkApprovalIssuer = options.sinkApprovalIssuer || createSinkApprovalIssuer({ secret: layerSecret });
+  const queryAstPinner = options.queryAstPinner || createQueryAstPinner({
+    mode: options.sqlAstMode === 'enforce' ? 'enforce' : 'shadow',
+    allowedShapes: options.allowedSqlShapes || [],
+    secret: layerSecret
+  });
+  const prototypeGuard = options.prototypeGuard || createPrototypeGuard({ mode: options.prototypeGuardMode === 'enforce' ? 'enforce' : 'observe' });
+  const canaryEngine = options.canaryEngine || createPolymorphicCanaryEngine({ secret: layerSecret, epochWindowMs: options.epochWindowMs || 900_000 });
+  const virtualPatchEngine = options.virtualPatchEngine || createVirtualPatchEngine({ secret: layerSecret });
+  const secretBroker = options.secretBroker || createSecretBroker({ bindings: options.secretBindings || {} });
+  const blastRadiusCeiling = options.blastRadiusCeiling || createBlastRadiusCeiling(options.blastRadiusLimits ? { limits: options.blastRadiusLimits } : {});
+  const syncMutex = options.syncMutex || createSyncMutexBarrier();
+  const persistedQueryGate = options.persistedQueryGate || createPersistedQueryGate({
+    mode: options.graphqlMode === 'enforce' ? 'enforce' : 'shadow',
+    allowedHashes: options.allowedGraphqlHashes || []
+  });
+  const slowAndLowGraph = options.slowAndLowGraph || createSlowAndLowGraph();
+  const shadowTwin = options.shadowTwin || createShadowTwinRouter({ secret: layerSecret });
+  const vendorLeaseManager = options.vendorLeaseManager || createVendorMicroLeaseManager({ secret: layerSecret, mode: options.vendorLeaseMode || 'enforce' });
+  const oauthFirewall = options.oauthFirewall || createOAuthConsentFirewall({ approvedClientIds: options.approvedOAuthClients || [] });
+  const aiComputeGuard = options.aiComputeGuard || createAiComputeGuard(options.aiComputeConfig || {});
+  const pentestVerifier = options.pentestVerifier || createSignedPentestVerifier({ secret: layerSecret });
+  const containmentEngine = options.containmentEngine || createMicroContainmentEngine();
+  const auditStream = options.auditStream || createOffHostAuditStream({ secret: layerSecret, sink: options.auditSink || null });
+
+  const layers = Object.freeze({
+    capabilityMembrane,
+    rollingEpochSealer,
+    workflowStateMachine,
+    sinkApprovalIssuer,
+    taint,
+    assertUntaintedForSink,
+    getContextTaint,
+    queryAstPinner,
+    prototypeGuard,
+    canaryEngine,
+    virtualPatchEngine,
+    secretBroker,
+    inspectDnsLookup,
+    blastRadiusCeiling,
+    computeActionPayloadChallenge,
+    syncMutex,
+    assertAccountingConservation,
+    quantizeResponseTiming,
+    parseCanonicalJsonFrozen,
+    validateCanonicalHttpHeaders,
+    sealEastWestEnvelope,
+    openEastWestEnvelope,
+    persistedQueryGate,
+    slowAndLowGraph,
+    shadowTwin,
+    vendorLeaseManager,
+    oauthFirewall,
+    verifyClientOriginAttestation,
+    evaluateSurfaceLifecycle,
+    evaluateFleetPeerParity,
+    aiComputeGuard,
+    pentestVerifier,
+    evaluateThreeTierDecision,
+    containmentEngine,
+    auditStream
+  });
+
+  async function arixUniversalProtection(req, res, next) {
+    let syncLock = null;
+    const releaseSyncLock = () => {
+      if (syncLock) {
+        syncLock.release();
+        syncLock = null;
+      }
+    };
     try {
       if (autoRawBody && !Buffer.isBuffer(req.rawBody) && req.body !== undefined && req.body !== null) {
         req.rawBody = Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body), 'utf8');
@@ -637,7 +763,132 @@ export function arixProtect(options = {}) {
 
       const method = String(req.method || 'GET').toUpperCase();
       const pathname = String(req.url || '/').split('?')[0];
+      const headers = req.headers || {};
+      const clientIp = trustedClientIp(req) || '';
+      const actorId = String(req.user?.id || headers['x-arix-actor'] || clientIp || 'anonymous');
+      const sessionId = String(req.session?.id || headers['x-arix-session'] || actorId);
       let lock = null;
+
+      // Expose all 26-layer live primitives on every request
+      req.arix26 = layers;
+
+      // L7: Inbound Content-Encoding decoder guard (blocks inbound Brotli by default)
+      const encCheck = validateInboundContentEncoding(headers['content-encoding'], { allowBrotli: Boolean(allowBrotli) });
+      if (!encCheck.allowed) {
+        res.statusCode = 415;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: 'Unsupported or disabled Content-Encoding.', code: encCheck.reason }));
+        return;
+      }
+
+      // L15: Canonical HTTP header framing guard (blocks CL+TE smuggling, duplicate CL, NUL/CRLF)
+      const hdrCheck = validateCanonicalHttpHeaders(Object.entries(headers));
+      if (!hdrCheck.allowed) {
+        res.statusCode = 400;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: 'Malformed or ambiguous HTTP framing headers.', code: hdrCheck.code }));
+        return;
+      }
+
+      // L15: Canonical parse-once-and-freeze JSON guard (blocks duplicate keys, proto keys, lone surrogates, deep DoS)
+      const contentType = String(headers['content-type'] || '').toLowerCase();
+      const rawBodyText = Buffer.isBuffer(req.rawBody) ? req.rawBody.toString('utf8') : (typeof req.body === 'string' ? req.body : '');
+      if (canonicalJson && rawBodyText && contentType.includes('json')) {
+        try {
+          req.arixCanonicalBody = parseCanonicalJsonFrozen(rawBodyText);
+        } catch (canonErr) {
+          if (String(canonErr?.code || '').startsWith('ARIX_CANONICAL_')) {
+            res.statusCode = 400;
+            res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+            res.end?.(JSON.stringify({ error: 'Canonical JSON invariant violated.', code: canonErr.code }));
+            return;
+          }
+        }
+      }
+
+      // L10: Live Signed Virtual Patching Engine (0 rules until operator pushes signed patch manifest)
+      const vpatch = virtualPatchEngine.evaluateRequest({
+        method,
+        pathname,
+        headers,
+        contentEncoding: headers['content-encoding'] || '',
+        bodyText: rawBodyText
+      });
+      if (!vpatch.allowed) {
+        res.statusCode = 403;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: 'Blocked by signed virtual patch.', code: vpatch.reason, ruleId: vpatch.ruleId }));
+        return;
+      }
+
+      // L22: Auto-dark production schema endpoints & staging lock (when enabled or strictProductionDefaults in prod)
+      if (options.surfaceLifecycle === true || (strictProductionDefaults && process.env.NODE_ENV === 'production')) {
+        const surface = evaluateSurfaceLifecycle({
+          nodeEnv: process.env.NODE_ENV || 'production',
+          pathname,
+          isGraphqlIntrospection: pathname === '/graphql' && rawBodyText.includes('__schema'),
+          hasSignedDevSession: Boolean(req.user?.role === 'developer' || req.user?.role === 'admin')
+        });
+        if (!surface.allowed) {
+          res.statusCode = surface.statusCode || 404;
+          res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+          res.end?.(JSON.stringify({ error: 'Surface gated by ArixShield lifecycle policy.', code: surface.reason }));
+          return;
+        }
+      }
+
+      // L21: Client-side Origin Attestation against AiTM reverse proxies (when allowedOrigins configured)
+      if (Array.isArray(options.allowedOrigins) && options.allowedOrigins.length && headers.origin) {
+        const originCheck = verifyClientOriginAttestation(headers.origin, options.allowedOrigins);
+        if (!originCheck.allowed) {
+          res.statusCode = 403;
+          res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+          res.end?.(JSON.stringify({ error: 'Origin attestation failed.', code: originCheck.reason }));
+          return;
+        }
+      }
+
+      // L23 + L19: Unsigned/spoofed pentest headers engage Shadow-Twin trap
+      const pentestCheck = pentestVerifier.verify(headers, clientIp);
+      if (pentestCheck.spoofed) {
+        shadowTwin.engageTrap(sessionId, 'spoofed_pentest_header');
+        auditStream.append({ type: 'spoofed_pentest_header', sessionId, actorId, pathname });
+      }
+
+      // L9 + L19 + L24: Polymorphic canary replay triggers deterministic Tier-1 containment + Shadow-Twin
+      if (canaryEngine.size() > 0) {
+        const canaryHit = canaryEngine.inspectForCanaryReplay({ url: req.url, headers, body: rawBodyText }, { currentSessionId: sessionId });
+        if (canaryHit.hit) {
+          shadowTwin.engageTrap(sessionId, 'canary_token_hit');
+          containmentEngine.contain({ invariant: 'canary_token_hit', scope: 'session', targetId: sessionId, actor: actorId, route: pathname });
+          auditStream.append({ type: 'canary_token_hit', sessionId, sourceSessionId: canaryHit.sourceSessionId, pathname });
+        }
+      }
+
+      // L19: Serve deterministic Shadow-Twin decoy ONLY for Tier-1 trapped sessions
+      if (shadowTwin.isTrapped(sessionId)) {
+        const decoy = shadowTwin.serveIfTrapped(sessionId, pathname);
+        if (decoy) {
+          res.statusCode = decoy.statusCode;
+          res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+          res.end?.(JSON.stringify(decoy.body));
+          return;
+        }
+      }
+
+      // L24: Enforce active surgical micro-containment (session revoke or route kill switch)
+      if (containmentEngine.isSessionRevoked(sessionId)) {
+        res.statusCode = 403;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: 'Session revoked by surgical containment.', code: 'ARIX_SESSION_CONTAINED' }));
+        return;
+      }
+      if (containmentEngine.isRouteTripped(pathname)) {
+        res.statusCode = 503;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: 'Route temporarily isolated by surgical containment.', code: 'ARIX_ROUTE_CONTAINED' }));
+        return;
+      }
 
       // 1. Inbound Payment & SaaS Webhook Fortress (bypass WAF/bot checks ONLY after cryptographic verification)
       if (options.webhooks && typeof options.webhooks === 'object' && options.webhooks[pathname]) {
@@ -645,7 +896,7 @@ export function arixProtect(options = {}) {
         const wh = verifyInboundWebhook({
           provider: whCfg.provider,
           rawBody: req.rawBody ?? req.body ?? '',
-          headers: req.headers || {},
+          headers,
           secret: whCfg.secret,
           url: req.url
         });
@@ -661,7 +912,7 @@ export function arixProtect(options = {}) {
 
       // 2. Zero-Redis Pre-Filter (Attack DNA Antibodies + Surgical Quarantine in local RAM)
       const pre = zeroRedisPreFilter.inspectBeforeRedis({
-        headers: req.headers || {},
+        headers,
         route: pathname,
         body: req.body || null,
         isAdmin: Boolean(req.user?.role === 'admin'),
@@ -675,9 +926,24 @@ export function arixProtect(options = {}) {
       }
       req.arixAdaptive = { antibodyEngine, quarantineEngine, breathingShield };
 
+      // L14: Synchronous single-packet race barrier BEFORE async idempotency/DB awaits
       if (idempotency && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && (options.idempotencyAllMutations || SENSITIVE_AUTO_ROUTE_PATTERN.test(pathname))) {
-        const actorId = String(req.user?.id || req.headers?.['x-arix-actor'] || trustedClientIp(req) || 'anonymous');
-        const explicitKey = req.headers?.['idempotency-key'] || req.headers?.['x-idempotency-key'] || null;
+        const explicitKey = headers['idempotency-key'] || headers['x-idempotency-key'] || null;
+        const syncKey = `${options.projectId || 'default'}:${actorId}:${method}:${pathname}:${explicitKey || hashHex(rawBodyText)}`;
+        const acquiredSync = syncMutex.acquire(syncKey);
+        if (!acquiredSync.acquired) {
+          res.statusCode = 409;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Retry-After', '1');
+          res.end(JSON.stringify({ error: 'Duplicate concurrent request already in progress.', code: 'DUPLICATE_IN_FLIGHT_REQUEST' }));
+          return;
+        }
+        syncLock = acquiredSync;
+        if (typeof res.once === 'function') {
+          res.once('finish', releaseSyncLock);
+          res.once('close', releaseSyncLock);
+        }
+
         lock = await acquireIdempotencyLock({
           projectId: options.projectId || 'default',
           actorId,
@@ -687,6 +953,7 @@ export function arixProtect(options = {}) {
           rawBody: req.rawBody || ''
         });
         if (!lock.acquired) {
+          releaseSyncLock();
           res.statusCode = 409;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.setHeader('Retry-After', String(lock.retryAfterSeconds));
@@ -706,12 +973,20 @@ export function arixProtect(options = {}) {
         res.__arixDlpWrapped = true;
       }
 
-      return await baseMiddleware(req, res, next);
+      // L1+L11 Capability Membrane + L4 Dual-Plane Taint ALS Context wrap the downstream handler
+      const result = await capabilityMembrane.runWithRouteCapabilities(pathname, () =>
+        runWithTaintContext(() => baseMiddleware(req, res, next))
+      );
+      if (typeof res.once !== 'function') releaseSyncLock();
+      return result;
     } catch (error) {
+      releaseSyncLock();
       if (typeof next === 'function') return next(error);
       throw error;
     }
-  };
-}
+  }
 
+  arixUniversalProtection.layers = layers;
+  return arixUniversalProtection;
+}
 export { scanAndRedactPayload, scanAndRedactText, acquireIdempotencyLock };

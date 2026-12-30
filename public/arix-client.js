@@ -3,6 +3,12 @@
   const script = document.currentScript;
   const key = script?.dataset?.arixKey;
   if (!key || !key.startsWith('ARIX_LIVE_') || !crypto?.subtle) return;
+  // Layer 21: Client-side origin attestation against AiTM reverse-proxy relays (Evilginx)
+  const allowedOrigins = String(script?.dataset?.arixAllowedOrigins || '').split(',').map((o) => o.trim().toLowerCase()).filter(Boolean);
+  if (allowedOrigins.length && !allowedOrigins.includes(String(window.location.origin || '').toLowerCase())) {
+    try { document.documentElement.setAttribute('data-arix-origin-mismatch', 'true'); } catch {}
+    return;
+  }
   const endpoint = new URL('/api/shield', script.src).href;
   const encoder = new TextEncoder(); const decoder = new TextDecoder();
   let clearance = null; let clearanceTicket = null; let clearanceExpiresAt = 0; let flowTicket = null; let fetchWrapped = false; let xhrWrapped = false; let formWrapped = false; let skimmerGuardInstalled = false; let memoryKeyPair = null; let clockOffsetMs = 0; let syncedProtectedPaths = []; let skimmerGuardEnabled = true; let allowedSkimmerDomains = []; let clientPacingUntil = 0; let nextPacedReadAt = 0; let eventStats = { count: 0, first: 0, last: 0, minInterval: Infinity, points: [], keyDownAt: new Map(), keyboardDwells: [], keyboardSamples: 0, focusTransitions: 0 }; let timer = null;
