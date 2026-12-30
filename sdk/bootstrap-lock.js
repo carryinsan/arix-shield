@@ -1,3 +1,4 @@
+import { installRuntimeInstrumentation, extractAutoAllowedHosts, inspectDnsHostname } from './runtime-hooks.js';
 import Module from 'node:module';
 
 let bootstrapLocked = false;
@@ -84,6 +85,22 @@ export function isBootstrapLocked() {
 }
 
 // Automatically engage when loaded via `ARIX_BOOTSTRAP_LOCK=1 node --import arixshield/bootstrap-lock app.js`
+export function registerPreImportLockdown({ freezeWrappers = true, registerEsmLoader = true } = {}) {
+  const native = lockNativeEscapeHatches();
+  const runtime = installRuntimeInstrumentation({ freezeWrappers });
+  let esmHookRegistered = false;
+  if (registerEsmLoader && typeof Module.register === 'function') {
+    try {
+      Module.register(new URL('./runtime-loader.mjs', import.meta.url));
+      esmHookRegistered = true;
+    } catch {}
+  }
+  return Object.freeze({ native, allowedHosts: [...runtime.allowedHosts], esmSynced: runtime.esmSynced, esmHookRegistered });
+}
+
+export { installRuntimeInstrumentation, extractAutoAllowedHosts, inspectDnsHostname };
+
+// Automatically engage when loaded via `ARIX_BOOTSTRAP_LOCK=1 node --import arixshield/bootstrap-lock app.js`
 if (process.env.ARIX_BOOTSTRAP_LOCK === '1') {
-  lockNativeEscapeHatches();
+  registerPreImportLockdown({ freezeWrappers: true });
 }

@@ -10,12 +10,47 @@ import { generateTotpSecret, decryptTotpSecret, matchTotpCounter, totpProvisioni
 import { validatePasswordPolicy } from './_lib/password-policy.js';
 import { verifyStepUpCredentials } from './_lib/step-up.js';
 import { evaluateLoginRisk } from './_lib/identity-risk.js';
+import { checkBreachPolicy } from './_lib/breach-filter.js';
 import { verifyWebAuthnRegistration, verifyWebAuthnAssertion, decodeWebAuthnBase64url } from './_lib/webauthn.js';
 import { generateMfaRecoveryCodes, consumeMfaRecoveryCode } from './_lib/recovery-codes.js';
 
 const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const SESSION_TTL = 86400;
 const DUMMY_PASSWORD = Object.freeze({ salt: 'MDEyMzQ1Njc4OWFiY2RlZg', hash: 'm5zv3v3aA0-2p-2D8uZpT_Es4q4QO1Jr5FS3YxTzTYA', iterations: LEGACY_PBKDF2_ITERATIONS });
+
+
+function extractAuthGeoTelemetry(req) {
+  const asn = String(req?.headers?.['x-vercel-ip-as-number'] || '').trim().slice(0, 24);
+  const country = String(req?.headers?.['x-vercel-ip-country'] || '').trim().toUpperCase().slice(0, 4);
+  const lat = Number(req?.headers?.['x-vercel-ip-latitude']);
+  const lon = Number(req?.headers?.['x-vercel-ip-longitude']);
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+  return { asn, country, lat: hasCoords ? lat : null, lon: hasCoords ? lon : null, at: Date.now() };
+}
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function computeGeoRiskSignals(priorGeo, currentGeo) {
+  if (!priorGeo || !currentGeo) return { newAsn: false, newCountry: false, impossibleGeoVelocity: false };
+  const newAsn = Boolean(priorGeo.asn && currentGeo.asn && priorGeo.asn !== currentGeo.asn);
+  const newCountry = Boolean(priorGeo.country && currentGeo.country && priorGeo.country !== currentGeo.country);
+  let impossibleGeoVelocity = false;
+  if (priorGeo.lat !== null && priorGeo.lon !== null && currentGeo.lat !== null && currentGeo.lon !== null && Number.isFinite(priorGeo.at)) {
+    const elapsedHours = Math.max(0.01, (currentGeo.at - priorGeo.at) / 3_600_000);
+    if (elapsedHours <= 12) {
+      const distKm = haversineKm(priorGeo.lat, priorGeo.lon, currentGeo.lat, currentGeo.lon);
+      if (distKm > 500 && (distKm / elapsedHours) > 900) impossibleGeoVelocity = true;
+    }
+  }
+  return { newAsn, newCountry, impossibleGeoVelocity };
+}
 
 function isSecure(req) { return process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' || String(req.headers?.['x-forwarded-proto'] ?? '').split(',')[0] === 'https'; }
 function validName(value) { return typeof value === 'string' && value.trim().length >= 2 && value.trim().length <= 80; }
@@ -364,13 +399,30 @@ async function loginAccount(body, req, res) {
     secondFactorVerified = true;
   }
   const recentFailures = Math.max(0, Math.min(5, Number(await getString(`arix:auth:acct-failure-count:${emailHash}`)) || 0));
-  const loginRisk = evaluateLoginRisk({ failedLoginCount: recentFailures });
+  const currentGeo = extractAuthGeoTelemetry(req);
+  const geoRisk = computeGeoRiskSignals(user.lastLoginGeo, currentGeo);
+  const breachPolicy = checkBreachPolicy(password, { context: 'login' });
+  const loginRisk = evaluateLoginRisk({
+    failedLoginCount: recentFailures,
+    newAsn: geoRisk.newAsn,
+    newCountry: geoRisk.newCountry,
+    impossibleGeoVelocity: geoRisk.impossibleGeoVelocity
+  });
   const hasPasskey = Array.isArray(user.passkeys) && user.passkeys.length > 0;
-  // Failed-password counters are attacker-controlled signals. They may require
-  // an enrolled factor, but must never demand an impossible MFA enrollment from
-  // an account that has no second factor configured.
-  if (loginRisk.decision !== 'allow' && !secondFactorVerified && hasPasskey) {
-    return sendJson(res, 428, { error: 'Additional passkey verification is required for this sign-in.', stepUpRequired: true, challengeType: 'passkey', riskScore: loginRisk.riskScore, reasons: loginRisk.reasons }, { 'Cache-Control': 'no-store' });
+  // newAsn, impossibleGeoVelocity, and breached-on-login act strictly as step-up MFA
+  // triggers when an enrolled factor exists — never as an auto-ban or lockout.
+  if ((loginRisk.decision !== 'allow' || breachPolicy.breached) && !secondFactorVerified && hasPasskey) {
+    return sendJson(res, 428, {
+      error: 'Additional passkey verification is required for this sign-in.',
+      stepUpRequired: true,
+      challengeType: 'passkey',
+      riskScore: loginRisk.riskScore,
+      reasons: [...loginRisk.reasons, ...(breachPolicy.breached ? ['BREACHED_PASSWORD_RESET_RECOMMENDED'] : [])]
+    }, { 'Cache-Control': 'no-store' });
+  }
+  if (currentGeo.asn || currentGeo.country || currentGeo.lat !== null) {
+    user.lastLoginGeo = currentGeo;
+    await setJson(`arix:user:${ownerId}`, user);
   }
   // A validated TOTP/passkey is treated as the second-factor step-up proof.
   // Upgrade every historical PBKDF2 record only after the risk decision passes.
@@ -474,6 +526,136 @@ async function rotateServerKey(body, req, res, immediate = false) {
   }
 }
 
+
+async function rotateKeyBundle(body, req, res) {
+  const session = await getSession(req, res);
+  if (!session) return sendJson(res, 401, { error: 'Sign in again before generating a new key bundle.' });
+  const [user, project] = await Promise.all([getJson(`arix:user:${session.ownerId}`), getJson(`arix:project:${session.projectId}`)]);
+  if (!user || !project || project.ownerId !== session.ownerId) return sendJson(res, 403, { error: 'Project ownership could not be verified.' });
+  const stepUp = await verifyStepUpCredentials({ ownerId: session.ownerId, projectId: session.projectId, password: String(body.password || ''), totpCode: body.totpCode, passkeyChallenge: body.passkeyChallenge, passkeyCredential: body.passkeyCredential, req });
+  if (!stepUp.ok) return sendJson(res, stepUp.status, { error: stepUp.error, stepUpRequired: stepUp.stepUpRequired === true, challengeType: stepUp.challengeType });
+  const lockKey = `arix:project-key-rotation:${project.id}`;
+  const lockToken = randomToken(18);
+  const lock = await setString(lockKey, lockToken, 30, true);
+  if (lock !== 'OK') return sendJson(res, 409, { error: 'A key bundle rotation is already in progress.' });
+
+  const emergencyRevoke = body.emergencyRevoke === true;
+  const allowedGraces = new Set([0, 3600, 86400, 259200]);
+  const requestedGrace = Math.floor(Number(body.graceSeconds ?? 86400));
+  const graceSeconds = emergencyRevoke ? 0 : (allowedGraces.has(requestedGrace) ? requestedGrace : Math.max(0, Math.min(259200, requestedGrace || 86400)));
+
+  let newLiveHash = null;
+  let newServerHash = null;
+  let newCanaryHash = null;
+  let projectCommitted = false;
+  try {
+    const nextLiveKey = `ARIX_LIVE_${randomToken(18)}`;
+    const nextServerKey = `ARIX_SECRET_${randomToken(32)}`;
+    const nextCanaryKey = `ARIX_CANARY_${randomToken(18)}`;
+    const nextCanarySeed = randomToken(16);
+    [newLiveHash, newServerHash, newCanaryHash] = await Promise.all([
+      hashCredential(nextLiveKey),
+      hashCredential(nextServerKey),
+      hashCredential(nextCanaryKey)
+    ]);
+
+    const oldLiveHash = String(project.liveKeyHash || '');
+    const oldServerHash = String(project.serverKeyHash || '');
+    const oldCanaryHash = String(project.canaryKeyHash || '');
+    const prevRetiring = project.retiringBundle || null;
+    const now = Date.now();
+    const nextEpoch = Math.max(1, Number(project.keyEpoch) || 1) + 1;
+    const nextMode = body.keepMode === true ? (project.policy?.mode || 'DRY_RUN') : 'DRY_RUN';
+    const nextPolicy = { ...(project.policy || {}), mode: nextMode };
+    const retiringBundle = graceSeconds > 0
+      ? { oldLiveKeyHash: oldLiveHash || null, oldServerKeyHash: oldServerHash || null, graceSeconds, graceExpiresAt: now + graceSeconds * 1000, createdAt: now }
+      : null;
+
+    const nextProject = {
+      ...project,
+      liveKeyHash: newLiveHash,
+      serverKeyHash: newServerHash,
+      canaryKeyHash: newCanaryHash,
+      canarySeed: nextCanarySeed,
+      keyEpoch: nextEpoch,
+      bundleRotatedAt: now,
+      serverKeyRotatedAt: now,
+      retiringBundle,
+      policy: nextPolicy
+    };
+
+    await Promise.all([
+      setJson(`arix:key:${newLiveHash}`, { projectId: project.id, type: 'live', keyEpoch: nextEpoch, createdAt: now }),
+      setJson(`arix:key:${newServerHash}`, { projectId: project.id, type: 'server', keyEpoch: nextEpoch, createdAt: now }),
+      setJson(`arix:key:${newCanaryHash}`, { projectId: project.id, type: 'canary', keyEpoch: nextEpoch, createdAt: now })
+    ]);
+
+    await setJson(`arix:project:${project.id}`, nextProject);
+    projectCommitted = true;
+
+    try {
+      const cleanupOps = [
+        deleteKeys(`arix:old-bundle-hits:${project.id}`, `arix:old-bundle-last:${project.id}`)
+      ];
+      if (prevRetiring?.oldLiveKeyHash && prevRetiring.oldLiveKeyHash !== oldLiveHash) cleanupOps.push(deleteKeys(`arix:key:${prevRetiring.oldLiveKeyHash}`));
+      if (prevRetiring?.oldServerKeyHash && prevRetiring.oldServerKeyHash !== oldServerHash) cleanupOps.push(deleteKeys(`arix:key:${prevRetiring.oldServerKeyHash}`));
+      if (oldCanaryHash && /^[a-f0-9]{64}$/i.test(oldCanaryHash)) cleanupOps.push(deleteKeys(`arix:key:${oldCanaryHash}`));
+      if (oldLiveHash && /^[a-f0-9]{64}$/i.test(oldLiveHash)) {
+        if (graceSeconds > 0) cleanupOps.push(setJson(`arix:key:${oldLiveHash}`, { projectId: project.id, type: 'live-retiring', createdAt: now, retireAt: now + graceSeconds * 1000 }, graceSeconds));
+        else cleanupOps.push(deleteKeys(`arix:key:${oldLiveHash}`));
+      }
+      if (oldServerHash && /^[a-f0-9]{64}$/i.test(oldServerHash)) {
+        if (graceSeconds > 0) cleanupOps.push(setJson(`arix:key:${oldServerHash}`, { projectId: project.id, type: 'server-retiring', createdAt: now, retireAt: now + graceSeconds * 1000 }, graceSeconds));
+        else cleanupOps.push(deleteKeys(`arix:key:${oldServerHash}`));
+      }
+      await Promise.all(cleanupOps);
+    } catch (cleanupError) {
+      console.error('[ArixShield] Key bundle rotation committed; cleanup warning:', cleanupError?.message || cleanupError);
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      liveKey: nextLiveKey,
+      serverKey: nextServerKey,
+      canaryKey: nextCanaryKey,
+      keyEpoch: nextEpoch,
+      mode: nextMode,
+      graceSeconds,
+      graceExpiresAt: retiringBundle ? retiringBundle.graceExpiresAt : null,
+      emergencyRevoke,
+      message: emergencyRevoke
+        ? 'New key bundle active and old bundle immediately revoked. Copy your new keys now.'
+        : 'New key bundle generated in OBSERVE mode. Both old and new bundles stay valid during the grace window.'
+    });
+  } catch (error) {
+    if (!projectCommitted) {
+      const rollback = [];
+      if (newLiveHash) rollback.push(deleteKeys(`arix:key:${newLiveHash}`).catch(() => {}));
+      if (newServerHash) rollback.push(deleteKeys(`arix:key:${newServerHash}`).catch(() => {}));
+      if (newCanaryHash) rollback.push(deleteKeys(`arix:key:${newCanaryHash}`).catch(() => {}));
+      await Promise.all(rollback);
+    }
+    throw error;
+  } finally {
+    await deleteKeys(lockKey).catch(() => {});
+  }
+}
+
+async function revokeOldKeyBundle(body, req, res) {
+  const session = await getSession(req, res);
+  if (!session) return sendJson(res, 401, { error: 'Sign in again before revoking the old key bundle.' });
+  const [user, project] = await Promise.all([getJson(`arix:user:${session.ownerId}`), getJson(`arix:project:${session.projectId}`)]);
+  if (!user || !project || project.ownerId !== session.ownerId) return sendJson(res, 403, { error: 'Project ownership could not be verified.' });
+  const retiring = project.retiringBundle;
+  const toDelete = [`arix:old-bundle-hits:${project.id}`, `arix:old-bundle-last:${project.id}`];
+  if (retiring?.oldLiveKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldLiveKeyHash)) toDelete.push(`arix:key:${retiring.oldLiveKeyHash}`);
+  if (retiring?.oldServerKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldServerKeyHash)) toDelete.push(`arix:key:${retiring.oldServerKeyHash}`);
+  const nextEpoch = Math.max(1, Number(project.keyEpoch) || 1) + 1;
+  const nextProject = { ...project, keyEpoch: nextEpoch, retiringBundle: null, updatedAt: new Date().toISOString() };
+  await Promise.all([deleteKeys(...toDelete), setJson(`arix:project:${project.id}`, nextProject)]);
+  return sendJson(res, 200, { ok: true, keyEpoch: nextEpoch, message: 'Old key bundle immediately revoked and key epoch incremented.' });
+}
+
 async function findOwnedProject(ownerId) {
   // Project IDs are stored in a small owner index when provisioned; avoid global Redis key scans.
   return (await import('./_lib/redis.js').then(({ getString }) => getString(`arix:owner-project:${ownerId}`))) || null;
@@ -551,19 +733,30 @@ async function loginWithPasskey(body, req, res) {
   catch { return sendJson(res, 401, { error: 'Passkey authentication failed.' }); }
   if (!await advanceWebAuthnCounter(credentialHash, credentials[index].signCount ?? 0, assertion.signCount)) return sendJson(res, 401, { error: 'Passkey authentication failed.' });
   credentials[index] = { ...credentials[index], signCount: Math.max(credentials[index].signCount ?? 0, assertion.signCount), lastUsedAt: Date.now() };
+  const currentGeo = extractAuthGeoTelemetry(req);
+  const geoRisk = computeGeoRiskSignals(user.lastLoginGeo, currentGeo);
+  const passkeyRisk = evaluateLoginRisk({
+    boundPasskey: true,
+    newAsn: geoRisk.newAsn,
+    newCountry: geoRisk.newCountry,
+    impossibleGeoVelocity: geoRisk.impossibleGeoVelocity
+  });
+  if (currentGeo.asn || currentGeo.country || currentGeo.lat !== null) {
+    user.lastLoginGeo = currentGeo;
+  }
   user.passkeys = credentials;
   await setJson(`arix:user:${user.id}`, user);
   const emailHash = typeof user.email === 'string' ? await sha256Hex(user.email.toLowerCase()) : '';
   if (emailHash) await deleteKeys(`arix:auth:acct-lock:${emailHash}`, `arix:auth:acct-failures:${emailHash}`, `arix:auth:acct-failure-count:${emailHash}`, `arix:auth:acct-backoff:${emailHash}`);
   const session = await createSession(user.id, project.id, req);
   setSessionCookie(res, session.token, session.ttl, isSecure(req));
-  return sendJson(res, 200, { ok: true, user: { id: user.id, name: user.name, email: user.email }, project: { id: project.id }, authentication: 'passkey' });
+  return sendJson(res, 200, { ok: true, user: { id: user.id, name: user.name, email: user.email }, project: { id: project.id }, authentication: 'passkey', riskAdvisory: passkeyRisk.reasons });
 }
 
 async function handler(req, res) {
   if (req.method === 'GET') {
     try {
-      const session = await getSession(req);
+      const session = await getSession(req, res);
       if (!session) return sendJson(res, 200, { authenticated: false });
       const user = await getJson(`arix:user:${session.ownerId}`);
       const project = await getJson(`arix:project:${session.projectId}`);
@@ -722,6 +915,8 @@ async function handler(req, res) {
     }
     if (body.action === 'rotate-server-key') return await rotateServerKey(body, req, res, false);
     if (body.action === 'revoke-server-key') return await rotateServerKey(body, req, res, true);
+    if (body.action === 'rotate-key-bundle') return await rotateKeyBundle(body, req, res);
+    if (body.action === 'revoke-old-bundle') return await revokeOldKeyBundle(body, req, res);
     if (body.action === 'logout') {
       const session = await getSession(req);
       if (session) await revokeUserSession(session.ownerId, session.tokenHash);

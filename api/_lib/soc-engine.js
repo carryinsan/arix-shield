@@ -62,3 +62,25 @@ export function createSocEngine({ store = null, maxAutoContainedActorsPerMinute 
     }
   });
 }
+
+import { getJson as redisGetJson, setJson as redisSetJson, getJsonOnce as redisGetJsonOnce } from './redis.js';
+
+/**
+ * Durable Redis-backed store adapter for createSocEngine() with atomic single-use consume.
+ */
+export function createRedisSocStore({ prefix = 'arix:soc' } = {}) {
+  const k = (key) => `${prefix}:${String(key).slice(0, 180)}`;
+  return Object.freeze({
+    async get(key) {
+      return await redisGetJson(k(key));
+    },
+    async set(key, value, ttlMs = 86_400_000) {
+      const ttlSec = Math.max(1, Math.ceil((Number(ttlMs) || 86_400_000) / 1000));
+      return (await redisSetJson(k(key), value, ttlSec)) === 'OK';
+    },
+    async consume(key) {
+      const existing = await redisGetJsonOnce(k(key));
+      return existing !== null && existing !== undefined;
+    }
+  });
+}

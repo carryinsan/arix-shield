@@ -1,10 +1,11 @@
 import { getJson, getString, setJson, setAdd, setRemoveMany, setMembers, deleteKeys } from './redis.js';
 import { sha256Hex, randomToken } from './crypto-trap.js';
-import { readCookie } from './http.js';
+import { readCookie, setSessionCookie } from './http.js';
 
-const IDLE_TTL_MS = 30 * 60 * 1000;
-const ABSOLUTE_TTL_MS = 24 * 60 * 60 * 1000;
-const SESSION_TTL_SECONDS = 24 * 60 * 60;
+const TEN_DAYS_SECONDS = 10 * 24 * 60 * 60;
+const IDLE_TTL_MS = TEN_DAYS_SECONDS * 1000;
+const ABSOLUTE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_SECONDS = TEN_DAYS_SECONDS;
 const SESSION_ROTATION_GRACE_MS = 15_000;
 const MAX_FAMILY_SESSIONS = 2000;
 
@@ -21,7 +22,7 @@ export async function createSession(ownerId, projectId, req = null, { familyId =
   const now = Date.now();
   const hints = clientHints(req);
   const family = typeof familyId === 'string' && /^[A-Za-z0-9_-]{16,96}$/.test(familyId) ? familyId : randomToken(18);
-  const record = { ownerId, projectId, familyId: family, createdAt: now, lastActiveAt: now, ...hints };
+  const record = { ownerId, projectId, familyId: family, createdAt: now, lastActiveAt: now, expiresAt: now + IDLE_TTL_MS, ...hints };
   await Promise.all([
     setJson(`arix:session:${tokenHash}`, record, SESSION_TTL_SECONDS),
     setAdd(`arix:user-sessions:${ownerId}`, tokenHash, SESSION_TTL_SECONDS),
@@ -57,7 +58,7 @@ export async function revokeSessionFamily(familyId) {
   return hashes.length;
 }
 
-export async function getSession(req) {
+export async function getSession(req, res = null) {
   const secure = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
   const token = readCookie(req, secure ? '__Host-arix_session' : 'arix_session') || (secure ? null : readCookie(req, '__Host-arix_session'));
   if (!token || token.length > 128) return null;
@@ -65,10 +66,6 @@ export async function getSession(req) {
   const spent = await getJson(`arix:session-spent:${tokenHash}`);
   if (spent?.familyId) {
     const spentAt = Number(spent.spentAt);
-    // In-flight requests may still carry the just-rotated cookie. They are
-    // rejected, but do not revoke the replacement family during a short grace
-    // window. Reuse after the grace interval is treated as replay and revokes
-    // the family. No spent token is ever accepted during this window.
     if (!Number.isFinite(spentAt) || Date.now() - spentAt > SESSION_ROTATION_GRACE_MS) {
       await revokeSessionFamily(spent.familyId);
     }
@@ -83,15 +80,21 @@ export async function getSession(req) {
     await revokeUserSession(session.ownerId, tokenHash);
     return null;
   }
-  // Sliding idle window, bounded by the immutable 24-hour absolute deadline.
-  const updated = { ...session, lastActiveAt: now };
-  const remainingSeconds = Math.max(1, Math.ceil((Number(session.createdAt) + ABSOLUTE_TTL_MS - now) / 1000));
+  // Sliding 10-day inactivity window: every authenticated interaction extends
+  // the session by another 10 inactive days (bounded by the 90-day absolute cap).
+  const remainingAbsoluteSeconds = Math.max(1, Math.ceil((Number(session.createdAt) + ABSOLUTE_TTL_MS - now) / 1000));
+  const nextTtlSeconds = Math.min(remainingAbsoluteSeconds, SESSION_TTL_SECONDS);
+  const updated = { ...session, lastActiveAt: now, expiresAt: now + nextTtlSeconds * 1000 };
   await Promise.all([
-    setJson(key, updated, Math.min(remainingSeconds, SESSION_TTL_SECONDS)),
-    setAdd(`arix:user-sessions:${session.ownerId}`, tokenHash, remainingSeconds),
-    ...(session.familyId ? [setAdd(`arix:session-family:${session.familyId}`, tokenHash, remainingSeconds)] : [])
+    setJson(key, updated, nextTtlSeconds),
+    setAdd(`arix:user-sessions:${session.ownerId}`, tokenHash, nextTtlSeconds),
+    ...(session.familyId ? [setAdd(`arix:session-family:${session.familyId}`, tokenHash, nextTtlSeconds)] : [])
   ]);
-  return { ...updated, tokenHash };
+  if (res && typeof res.setHeader === 'function' && (now - lastActiveAt > 60 * 60 * 1000 || !session.expiresAt)) {
+    const cookieSecure = secure || req?.socket?.encrypted === true || String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https';
+    try { setSessionCookie(res, token, nextTtlSeconds, cookieSecure); } catch {}
+  }
+  return { ...updated, tokenHash, ttlSeconds: nextTtlSeconds };
 }
 
 export async function listUserSessions(ownerId) {
@@ -102,7 +105,7 @@ export async function listUserSessions(ownerId) {
   for (const hash of (Array.isArray(hashes) ? hashes.slice(0, 200) : [])) {
     const session = await getJson(`arix:session:${hash}`);
     if (!session || session.ownerId !== ownerId) { await setRemoveMany(key, [hash]); continue; }
-    rows.push({ tokenHash: hash, familyId: session.familyId || null, createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, ipHint: session.ipHint || '', uaHint: session.uaHint || '' });
+    rows.push({ tokenHash: hash, familyId: session.familyId || null, createdAt: session.createdAt, lastActiveAt: session.lastActiveAt, expiresAt: session.expiresAt || (Number(session.lastActiveAt || session.createdAt) + IDLE_TTL_MS), ipHint: session.ipHint || '', uaHint: session.uaHint || '' });
   }
   return rows.sort((a, b) => Number(b.lastActiveAt) - Number(a.lastActiveAt));
 }
@@ -172,18 +175,15 @@ export async function rotateSession(ownerId, projectId, oldTokenHash, req = null
   const fresh = await createSession(ownerId, projectId, req, { familyId });
   const marked = await setJson(`arix:session-spent:${oldTokenHash}`, { familyId, ownerId, spentAt: Date.now() }, SESSION_TTL_SECONDS, true);
   if (marked !== 'OK') {
-    // Another concurrent request already rotated this exact token. Retire only
-    // this losing replacement; do not revoke the family containing the winner.
     await revokeUserSession(ownerId, fresh.tokenHash).catch(() => {});
     return null;
   }
   await revokeUserSession(ownerId, oldTokenHash);
-  // Rotation is family-scoped. Other device families remain active.
   return fresh;
 }
 
-export async function requireSession(req) {
-  const session = await getSession(req);
+export async function requireSession(req, res = null) {
+  const session = await getSession(req, res);
   if (!session) return null;
   const [user, project] = await Promise.all([
     getJson(`arix:user:${session.ownerId}`),
@@ -193,4 +193,4 @@ export async function requireSession(req) {
   return { session, user, project };
 }
 
-export const SESSION_SECURITY_LIMITS = Object.freeze({ idleMs: IDLE_TTL_MS, absoluteMs: ABSOLUTE_TTL_MS, familyMaxSessions: MAX_FAMILY_SESSIONS });
+export const SESSION_SECURITY_LIMITS = Object.freeze({ idleMs: IDLE_TTL_MS, absoluteMs: ABSOLUTE_TTL_MS, sessionTtlSeconds: SESSION_TTL_SECONDS, familyMaxSessions: MAX_FAMILY_SESSIONS });

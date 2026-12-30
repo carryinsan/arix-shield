@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const MAGIC = 'ARIX-XOR16-V1';
 const MAX_WORDS = 2_000_000;
@@ -137,9 +138,61 @@ export function estimateMarkovEntropyBits(value, corpus = []) {
   return bits;
 }
 
-export const DEFAULT_BREACH_WORDS = Object.freeze([
-  'password','password1','password123','password1234','passw0rd','qwerty','qwerty123','qwertyuiop','123456','123456789','1234567890','111111','000000','iloveyou','letmein','welcome','admin','administrator','changeme','monkey','dragon','football','baseball','sunshine','princess','shadow','master','login','abc123','trustnoone','secret','password2026','welcome2026','admin123','p@ssw0rd','p@ssw0rd123','P@ssw0rd123','1q2w3e4r','1q2w3e4r5t','1qaz2wsx','zaq12wsx','qazwsxedc','asdfghjkl','zxcvbnm','iloveyou1','whatever','computer','internet','testing','test1234','pass1234','root','toor','changeme1','letmein1','welcome1','qwerty1','qwerty12','football1','monkey1','dragon1','sunshine1','princess1','starwars','pokemon','matrix','shadow1','master1','freedom','hello123','hellohello','welcomehome','password!','pass@123','india123','gujarat123','arixshield','arixadmin','arix123456','qwerty123456','1q2w3e4r5t6y','qwertyuiop123','asdf1234','qwerty!','iloveyou123','summer2026','winter2026','spring2026','autumn2026'
-]);
+export const DEFAULT_BREACH_WORDS = Object.freeze(['password', 'password1', 'password12', 'password123', 'password1234', 'password12345', 'password123456', 'passw0rd', 'p@ssw0rd', 'p@ssw0rd1', 'p@ssw0rd123', 'P@ssw0rd123', 'password!', 'password@123', 'password2024', 'password2025', 'password2026', 'pass123', 'pass1234', 'pass12345', 'pass@123', 'qwerty', 'qwerty1', 'qwerty12', 'qwerty123', 'qwerty1234', 'qwerty12345', 'qwerty123456', 'qwertyuiop', 'qwertyuiop123', 'qwerty!', '123456', '1234567', '12345678', '123456789', '1234567890', '0123456789', '987654321', '111111', '11111111', '000000', '00000000', '222222', '333333', '444444', '555555', '666666', '777777', '888888', '999999', '121212', '123123', '123321', '654321', '696969', 'iloveyou', 'iloveyou1', 'iloveyou123', 'letmein', 'letmein1', 'letmein123', 'welcome', 'welcome1', 'welcome123', 'welcome2025', 'welcome2026', 'welcomehome', 'admin', 'admin1', 'admin123', 'admin1234', 'admin@123', 'administrator', 'root', 'toor', 'changeme', 'changeme1', 'changeme123', 'monkey', 'monkey1', 'monkey123', 'dragon', 'dragon1', 'dragon123', 'football', 'football1', 'baseball', 'basketball', 'soccer', 'hockey', 'sunshine', 'sunshine1', 'princess', 'princess1', 'shadow', 'shadow1', 'master', 'master1', 'login', 'abc123', 'abcdef', 'abcdefg', 'abcdefgh', 'trustnoone', 'secret', 'secret123', '1q2w3e4r', '1q2w3e4r5t', '1q2w3e4r5t6y', '1qaz2wsx', '1qaz2wsx3edc', 'zaq12wsx', 'qazwsx', 'qazwsxedc', 'asdfgh', 'asdfghjkl', 'asdf1234', 'zxcvbn', 'zxcvbnm', 'whatever', 'computer', 'internet', 'testing', 'test123', 'test1234', 'starwars', 'pokemon', 'matrix', 'freedom', 'hello', 'hello123', 'hellohello', 'summer', 'summer2025', 'summer2026', 'winter', 'winter2025', 'winter2026', 'spring', 'spring2025', 'spring2026', 'autumn', 'autumn2025', 'autumn2026', 'india123', 'gujarat123', 'arixshield', 'arixadmin', 'arix123456', 'superman', 'batman', 'spiderman', 'ironman', 'avengers', 'michael', 'jennifer', 'jessica', 'ashley', 'amanda', 'joshua', 'matthew', 'andrew', 'daniel', 'anthony', 'william', 'david', 'robert', 'thomas', 'charles', 'christopher', 'nicole', 'melissa', 'michelle', 'stephanie', 'heather', 'elizabeth', 'sarah', 'emily', 'hannah', 'samantha', 'jordan', 'taylor', 'brandon', 'justin', 'kevin', 'brian', 'jason', 'ryan', 'jacob', 'nicholas', 'tyler', 'alex', 'alexander', 'christian', 'jonathan', 'austin', 'dylan', 'nathan', 'samuel', 'benjamin', 'gabriel', 'charlie', 'pepper', 'ginger', 'bailey', 'buster', 'buddy', 'rocky', 'shadow', 'tigger', 'smokey', 'maggie', 'sophie', 'chloe', 'bella', 'lucy', 'max', 'molly', 'daisy', 'sadie', 'oliver', 'leo', 'milo', 'jack', 'cooper', 'duke', 'bear', 'tucker', 'murphy', 'lucky', 'bobby', 'loveyou', 'babygirl', 'angel', 'angel1', 'sweetie', 'cutie', 'honey', 'darling', 'forever', 'always', 'dreams', 'happy', 'happy123', 'smile', 'coffee', 'chocolate', 'cookie', 'butter', 'cheese', 'pizza', 'burger', 'taco', 'sushi', 'banana', 'apple', 'orange', 'mango', 'purple', 'yellow', 'green', 'silver', 'golden', 'diamond', 'emerald', 'crystal', 'phoenix', 'falcon', 'eagle', 'tiger', 'lion', 'panther', 'wolf', 'shark', 'viper', 'cobra', 'ninja', 'samurai', 'warrior', 'knight', 'wizard', 'hunter', 'ranger', 'sniper', 'killer', 'killer123', 'master123', 'system', 'system123', 'server', 'server123', 'database', 'oracle', 'postgres', 'mysql', 'redis', 'docker', 'kubernetes', 'github', 'google', 'apple123', 'amazon', 'microsoft', 'netflix', 'spotify', 'instagram', 'facebook', 'twitter', 'linkedin', 'whatsapp', 'telegram', 'discord', 'roblox', 'minecraft', 'fortnite', 'valorant', 'naruto', 'goku', 'sasuke', 'onepiece', 'luffy', 'bleach', 'chelsea', 'arsenal', 'liverpool', 'barcelona', 'realmadrid', 'juventus', 'ferrari', 'porsche', 'mustang', 'corvette', 'harley', 'yamaha', 'honda', 'toyota', 'bmw123', 'mercedes', 'samsung', 'iphone', 'android', 'macbook', 'windows', 'linux', 'ubuntu', 'debian', 'kali', 'python', 'javascript', 'golang', 'rust', 'devops', 'cloud123', 'security', 'firewall', 'cyber123', 'qwerty2026', 'admin2026', 'letmein2026']);
 
-export const DEFAULT_BREACH_FILTER = compileXorFilter(DEFAULT_BREACH_WORDS);
+const COMMON_SUFFIXES = ['', '1', '12', '123', '1234', '2024', '2025', '2026', '!', '@123'];
+const EXPANDED_DEFAULT_CORPUS = (() => {
+  const out = [];
+  for (const w of DEFAULT_BREACH_WORDS) {
+    out.push(w);
+    if (w.length >= 4 && !/\d$/.test(w)) {
+      for (const s of COMMON_SUFFIXES) if (s) out.push(`${w}${s}`);
+    }
+  }
+  return out;
+})();
+
+export const DEFAULT_BREACH_FILTER = compileXorFilter(EXPANDED_DEFAULT_CORPUS);
 export const defaultBreachFilter = createXorFilter(DEFAULT_BREACH_FILTER);
+
+let activeBreachFilterCache = null;
+
+/**
+ * Loads a production-scale compiled XOR filter JSON produced by
+ * `node scripts/compile-breach-filter.mjs <wordlist-50k-250k.txt> <output.json>`.
+ */
+export function loadCompiledBreachFilter(filePath) {
+  if (!filePath || typeof filePath !== 'string') throw new TypeError('Compiled breach filter file path is required');
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  return createXorFilter(parsed);
+}
+
+export function getActiveBreachFilter({ env = process.env } = {}) {
+  if (activeBreachFilterCache) return activeBreachFilterCache;
+  const configured = env?.ARIX_BREACH_FILTER_FILE;
+  if (configured) {
+    try {
+      activeBreachFilterCache = loadCompiledBreachFilter(configured);
+      return activeBreachFilterCache;
+    } catch { /* Fall back cleanly to built-in compiled filter if file is missing. */ }
+  }
+  return defaultBreachFilter;
+}
+
+export function resetActiveBreachFilterCacheForTests() {
+  activeBreachFilterCache = null;
+}
+
+/**
+ * Context-aware breach policy:
+ *  - signup / password-change: hard block known breached passwords.
+ *  - login: never hard-block an existing valid credential; return step-up MFA + reset recommendation.
+ */
+export function checkBreachPolicy(password, { context = 'signup', filter = getActiveBreachFilter() } = {}) {
+  const breached = Boolean(filter && typeof filter.has === 'function' && filter.has(password));
+  if (!breached) return Object.freeze({ allowed: true, breached: false, action: 'ALLOW', recommendPasswordReset: false });
+  if (context === 'login') {
+    return Object.freeze({ allowed: true, breached: true, action: 'STEP_UP_MFA', recommendPasswordReset: true });
+  }
+  return Object.freeze({ allowed: false, breached: true, action: 'BLOCK', recommendPasswordReset: true });
+}

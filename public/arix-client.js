@@ -219,11 +219,91 @@
       formWrapped = true;
     }
   }
+  let rawSendBeacon = typeof navigator.sendBeacon === 'function' ? navigator.sendBeacon.bind(navigator) : null;
+  function reportClientTamper(directive, detail) {
+    try {
+      const reportUrl = new URL('/api/csp-report', script.src).href;
+      const payload = JSON.stringify({
+        'csp-report': {
+          'document-uri': String(location.href || '').slice(0, 512),
+          'violated-directive': String(directive || 'arix-client-guard').slice(0, 128),
+          'blocked-uri': String(detail || 'inline').slice(0, 512)
+        }
+      });
+      if (rawSendBeacon) {
+        rawSendBeacon(reportUrl, new Blob([payload], { type: 'application/json' }));
+      } else if (typeof window.fetch === 'function') {
+        window.fetch(reportUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, mode: 'cors', credentials: 'omit', keepalive: true }).catch(() => {});
+      }
+    } catch {}
+  }
+  function isSensitiveGuardPage() {
+    if (script?.dataset?.arixGuardForms === 'true') return true;
+    if (/\/(?:login|signin|signup|checkout|billing|payment|card)(?:\/|$)/i.test(String(location.pathname || ''))) return true;
+    return pageHasSensitiveInputs();
+  }
+  function installWebRtcAndDomTamperGuards() {
+    if (!skimmerGuardEnabled || !isSensitiveGuardPage()) return;
+    // 1. WebRTC Exfiltration Defense (unless explicitly allowed via data-arix-allow-webrtc="true")
+    if (script?.dataset?.arixAllowWebrtc !== 'true') {
+      const wrapRtc = (ctorName) => {
+        const OrigRtc = window[ctorName];
+        if (typeof OrigRtc !== 'function' || OrigRtc.__arixGuarded) return;
+        const GuardedRtc = function ArixGuardedRTCPeerConnection() {
+          reportClientTamper('arix-webrtc-blocked', ctorName);
+          throw new Error('ArixShield blocked WebRTC on a sensitive page. Set data-arix-allow-webrtc="true" to opt in.');
+        };
+        GuardedRtc.__arixGuarded = true;
+        try { window[ctorName] = GuardedRtc; } catch {}
+      };
+      wrapRtc('RTCPeerConnection');
+      wrapRtc('webkitRTCPeerConnection');
+    }
+    // 2. Lightweight DOM Tamper MutationObserver (ignores password manager autofill attributes)
+    if (typeof MutationObserver === 'function') {
+      const INLINE_EVENT_ATTRS = new Set(['onload', 'onerror', 'onsubmit']);
+      const isPasswordManagerAttr = (attrName) => /^(?:data-(?:lastpass|1p|bitwarden|dashlane|lp|com\.bitwarden)|autocomplete|aria-|style$)/i.test(String(attrName || ''));
+      const inspectScriptNode = (node) => {
+        if (!node || node.nodeType !== 1 || String(node.tagName || '').toUpperCase() !== 'SCRIPT') return;
+        const hasNonce = Boolean(node.nonce || node.getAttribute?.('nonce'));
+        const hasIntegrity = Boolean(node.integrity || node.getAttribute?.('integrity'));
+        const src = String(node.getAttribute?.('src') || '');
+        if (!hasNonce && !hasIntegrity) {
+          if (src && !isApprovedExfilDomain(src)) {
+            reportClientTamper('arix-unverified-script-injection', src);
+            try { node.remove(); } catch {}
+          } else if (!src && /\b(?:fetch|XMLHttpRequest|sendBeacon|RTCPeerConnection|eval|Function)\b/.test(String(node.textContent || ''))) {
+            reportClientTamper('arix-inline-skimmer-script', 'inline-script');
+          }
+        }
+      };
+      const observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'childList') {
+            for (const added of m.addedNodes || []) inspectScriptNode(added);
+          } else if (m.type === 'attributes') {
+            const attr = String(m.attributeName || '').toLowerCase();
+            if (isPasswordManagerAttr(attr)) continue;
+            if (INLINE_EVENT_ATTRS.has(attr)) {
+              reportClientTamper('arix-inline-handler-tamper', `${m.target?.tagName || 'EL'}.${attr}`);
+            }
+          }
+        }
+      });
+      try {
+        if (document.head) observer.observe(document.head, { childList: true, subtree: false });
+        for (const form of document.querySelectorAll('form')) {
+          observer.observe(form, { childList: true, subtree: true, attributes: true, attributeFilter: ['onload', 'onerror', 'onsubmit', 'action'] });
+        }
+      } catch {}
+    }
+  }
   function installSkimmerAndTamperGuards() {
     if (skimmerGuardInstalled) return;
     skimmerGuardInstalled = true;
     if (typeof navigator.sendBeacon === 'function') {
       const origBeacon = navigator.sendBeacon.bind(navigator);
+      rawSendBeacon = origBeacon;
       navigator.sendBeacon = function arixGuardedBeacon(url, data) {
         if (skimmerGuardEnabled && pageHasSensitiveInputs() && !isApprovedExfilDomain(String(url))) return false;
         return origBeacon(url, data);
@@ -234,9 +314,10 @@
         document.documentElement.setAttribute('data-arix-framed', 'true');
       }
     } catch {}
+    installWebRtcAndDomTamperGuards();
   }
   async function send(pair, body) { const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Arix-Key': key, 'X-Arix-PoP': await proof(pair) }, body: JSON.stringify(body), mode: 'cors', credentials: 'omit', cache: 'no-store' }); updateClockOffset(res); return res; }
-  async function syncClientConfig(pair) { try { const res = await send(pair, { action: 'client-config' }); if (!res.ok) return; const cfg = await res.json(); if (Array.isArray(cfg?.policy?.protectedPaths)) syncedProtectedPaths = cfg.policy.protectedPaths; if (typeof cfg?.policy?.skimmerGuardEnabled === 'boolean') skimmerGuardEnabled = cfg.policy.skimmerGuardEnabled; if (Array.isArray(cfg?.policy?.allowedSkimmerDomains)) allowedSkimmerDomains = cfg.policy.allowedSkimmerDomains; } catch {} }
+  async function syncClientConfig(pair) { try { const res = await fetch(`${endpoint}?action=client-config`, { method: 'GET', headers: { 'X-Arix-Key': key }, mode: 'cors', credentials: 'omit', cache: 'no-store' }); updateClockOffset(res); if (!res.ok) return; const cfg = await res.json(); if (Array.isArray(cfg?.policy?.protectedPaths)) syncedProtectedPaths = cfg.policy.protectedPaths; if (typeof cfg?.policy?.skimmerGuardEnabled === 'boolean') skimmerGuardEnabled = cfg.policy.skimmerGuardEnabled; if (Array.isArray(cfg?.policy?.allowedSkimmerDomains)) allowedSkimmerDomains = cfg.policy.allowedSkimmerDomains; } catch { try { const res = await send(pair, { action: 'client-config' }); if (!res.ok) return; const cfg = await res.json(); if (Array.isArray(cfg?.policy?.protectedPaths)) syncedProtectedPaths = cfg.policy.protectedPaths; } catch {} } }
   async function loadClearanceKey(pair) { const response = await send(pair, { action: 'clearance-key' }); if (!response.ok) throw new Error(`Clearance key unavailable (${response.status})`); const result = await response.json(); if (result.publicJwk?.alg !== 'RSA-OAEP-256' || !result.publicJwk.kid) throw new Error('Invalid clearance public key.'); return { publicJwk: result.publicJwk, projectId: result.projectId, renderSeed: String(result.renderSeed || '') }; }
   async function encryptJwe(jwk, payload) { const protectedHeader = b64(encoder.encode(JSON.stringify({ alg: 'RSA-OAEP-256', enc: 'A256GCM', kid: jwk.kid, typ: 'JOSE' }))); const rsaKey = await crypto.subtle.importKey('jwk', jwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']); const cekBytes = crypto.getRandomValues(new Uint8Array(32)); const cekKey = await crypto.subtle.importKey('raw', cekBytes, { name: 'AES-GCM' }, false, ['encrypt']); const iv = crypto.getRandomValues(new Uint8Array(12)); const ciphertextAndTag = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(protectedHeader), tagLength: 128 }, cekKey, encoder.encode(JSON.stringify(payload)))); const encryptedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaKey, cekBytes); const ciphertext = ciphertextAndTag.slice(0, -16); const tag = ciphertextAndTag.slice(-16); cekBytes.fill(0); return `${protectedHeader}.${b64(encryptedKey)}.${b64(iv)}.${b64(ciphertext)}.${b64(tag)}`; }
   function recordInteraction(event) { const now = performance.now(); if (!eventStats.first) eventStats.first = now; if (eventStats.last) eventStats.minInterval = Math.min(eventStats.minInterval, now - eventStats.last); eventStats.last = now; eventStats.count = Math.min(500, eventStats.count + 1); if (event?.type === 'keydown') { eventStats.keyboardSamples = Math.min(1000, eventStats.keyboardSamples + 1); if (event.code) eventStats.keyDownAt.set(event.code, now); } if (event?.type === 'keyup' && event.code && eventStats.keyDownAt.has(event.code)) { const dwell = now - eventStats.keyDownAt.get(event.code); eventStats.keyDownAt.delete(event.code); if (dwell >= 0 && dwell <= 2000) { eventStats.keyboardDwells.push(dwell); if (eventStats.keyboardDwells.length > 40) eventStats.keyboardDwells.shift(); } } const point = event?.touches?.[0] || event?.changedTouches?.[0] || event; if (Number.isFinite(point?.clientX) && Number.isFinite(point?.clientY)) { eventStats.points.push({ x: point.clientX, y: point.clientY, t: now }); if (eventStats.points.length > 15) eventStats.points.shift(); } }

@@ -1,4 +1,5 @@
 import { buildPrefixTrie, prefixTrieHas, cidrContains, parseCidr } from './cidr.js';
+import { verifyThreatFeedManifest, computeAttackSimHash, clusterAttackCampaign } from './threat-intel.js';
 import { getJson, setJson } from './redis.js';
 import { isIP } from 'node:net';
 import { reverse, resolve4, resolve6 } from 'node:dns/promises';
@@ -98,8 +99,15 @@ async function loadTrie() {
   if (cache.trie && Date.now() - cache.at < CACHE_TTL_MS) return cache;
   const names = ['spamhaus-drop-v4', 'spamhaus-drop-v6', 'firehol-level1', 'tor-exit', 'abuseipdb-blacklist'];
   const feeds = await Promise.all(names.map((name) => getJson(`arix:threat-feed:${name}`)));
-  const valid = feeds.filter((feed) => feed && Array.isArray(feed.cidrs) && feed.cidrs.length > 0
-    && (!Number.isFinite(Number(feed.expiresAt)) || Number(feed.expiresAt) > Date.now() - 7 * 24 * 60 * 60 * 1000));
+  const feedPublicKey = process.env.ARIX_THREAT_FEED_PUBLIC_KEY || null;
+  const valid = feeds.filter((feed) => {
+    if (!feed || !Array.isArray(feed.cidrs) || feed.cidrs.length === 0) return false;
+    if (Number.isFinite(Number(feed.expiresAt)) && Number(feed.expiresAt) <= Date.now() - 7 * 24 * 60 * 60 * 1000) return false;
+    if (feedPublicKey && feed.manifest) {
+      return verifyThreatFeedManifest(feed.manifest, feed.cidrs, feedPublicKey);
+    }
+    return true;
+  });
   const cidrs = valid.flatMap((feed) => feed.cidrs).slice(0, 300000);
   cache.trie = buildPrefixTrie(cidrs);
   cache.byFeed = new Map(valid.map((feed) => [String(feed.name || ''), { trie: buildPrefixTrie(feed.cidrs.slice(0, 150000)), fetchedAt: Number.isFinite(Date.parse(feed.fetchedAt)) ? Date.parse(feed.fetchedAt) : 0, sourceCount: feed.cidrs.length }]));
@@ -191,3 +199,21 @@ export function verifyConfiguredProviderIp(ip, provider) {
   const verified = cidrs.some((cidr) => typeof cidr === 'string' && cidrContains(cidr, ip));
   return { verified, provider: verified ? name : null, reason: verified ? undefined : 'SOURCE_IP_NOT_ALLOWLISTED' };
 }
+
+/**
+ * Computes a SimHash for an incoming security event and clusters it against
+ * recent attack events to identify coordinated multi-IP campaigns.
+ */
+export function correlateAttackCampaign(event, recentCandidates = [], { maxDistance = 3 } = {}) {
+  const hash = computeAttackSimHash(event || {});
+  const matches = Array.isArray(recentCandidates) && recentCandidates.length
+    ? clusterAttackCampaign(hash, recentCandidates, { maxDistance })
+    : [];
+  return Object.freeze({
+    simHash: hash,
+    campaignDetected: matches.length >= 2,
+    clusterSize: matches.length,
+    matches: Object.freeze(matches)
+  });
+}
+export { verifyThreatFeedManifest, computeAttackSimHash, clusterAttackCampaign };

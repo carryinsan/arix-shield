@@ -149,3 +149,271 @@ export function inspectModelResponse(output, { envelope = null, systemPromptFrag
     dlpFindings: dlp.findings
   });
 }
+
+/**
+ * OWASP Agentic Top 10 (2026) — ASI01 / ASI02:
+ * Cryptographically signed Intent Capsule binding user request to allowed tools,
+ * step budget, and tenant/user scope. Supports observe mode for zero-FP rollout.
+ */
+export function createIntentCapsule({
+  taskId,
+  userId,
+  tenantId,
+  allowedTools = [],
+  maxSteps = 10,
+  maxToolCalls = 20,
+  mode = 'enforce',
+  secret,
+  now = Date.now(),
+  ttlMs = 300_000
+} = {}) {
+  if (!taskId || !userId || !tenantId || typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
+    throw new TypeError('Intent capsule requires taskId, userId, tenantId, and a 32-byte secret');
+  }
+  const body = {
+    v: 1,
+    schema: 'arix.intent-capsule.v1',
+    taskId: String(taskId).slice(0, 128),
+    userId: String(userId).slice(0, 128),
+    tenantId: String(tenantId).slice(0, 128),
+    allowedTools: [...new Set((Array.isArray(allowedTools) ? allowedTools : []).map((t) => String(t).slice(0, 128)))].slice(0, 100),
+    maxSteps: Math.max(1, Math.min(200, Math.floor(Number(maxSteps) || 10))),
+    maxToolCalls: Math.max(1, Math.min(500, Math.floor(Number(maxToolCalls) || 20))),
+    mode: mode === 'observe' ? 'observe' : 'enforce',
+    iat: now,
+    exp: now + Math.max(5_000, Math.min(3_600_000, Number(ttlMs) || 300_000))
+  };
+  const encoded = Buffer.from(JSON.stringify(body)).toString('base64url');
+  const mac = createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${mac}`;
+}
+
+export function verifyIntentCapsule(token, {
+  secret,
+  requestedTool = null,
+  stepIndex = 1,
+  toolCallCount = 1,
+  tenantId = null,
+  userId = null,
+  mode = null,
+  now = Date.now()
+} = {}) {
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) return { allowed: false, code: 'INTENT_CAPSULE_SECRET_MISSING' };
+  const [encoded, signature, extra] = String(token || '').split('.');
+  if (!encoded || !signature || extra) return { allowed: false, code: 'INTENT_CAPSULE_MALFORMED' };
+  const expected = createHmac('sha256', secret).update(encoded).digest();
+  const actual = Buffer.from(signature, 'base64url');
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return { allowed: false, code: 'INTENT_CAPSULE_SIGNATURE_INVALID' };
+  let body;
+  try { body = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')); } catch { return { allowed: false, code: 'INTENT_CAPSULE_PAYLOAD_INVALID' }; }
+  if (body.schema !== 'arix.intent-capsule.v1' || body.exp < now) return { allowed: false, code: 'INTENT_CAPSULE_EXPIRED' };
+  if (tenantId && body.tenantId !== String(tenantId)) return { allowed: false, code: 'INTENT_CAPSULE_TENANT_MISMATCH' };
+  if (userId && body.userId !== String(userId)) return { allowed: false, code: 'INTENT_CAPSULE_USER_MISMATCH' };
+
+  const violations = [];
+  if (requestedTool && !body.allowedTools.includes(String(requestedTool))) violations.push(`TOOL_NOT_IN_CAPSULE:${requestedTool}`);
+  if (Number(stepIndex) > body.maxSteps) violations.push('MAX_STEPS_EXCEEDED');
+  if (Number(toolCallCount) > body.maxToolCalls) violations.push('MAX_TOOL_CALLS_EXCEEDED');
+
+  const effectiveMode = mode || body.mode || 'enforce';
+  if (violations.length > 0) {
+    if (effectiveMode === 'observe') {
+      return Object.freeze({ allowed: true, observedViolation: true, code: 'INTENT_CAPSULE_OBSERVED_VIOLATION', violations: Object.freeze(violations), capsule: body });
+    }
+    return Object.freeze({ allowed: false, observedViolation: false, code: 'INTENT_CAPSULE_VIOLATION', violations: Object.freeze(violations), capsule: body });
+  }
+  return Object.freeze({ allowed: true, observedViolation: false, violations: Object.freeze([]), capsule: body });
+}
+
+/**
+ * OWASP Agentic Top 10 (2026) — ASI06:
+ * Signed RAG chunk provenance + Write Quarantine for untrusted chunks.
+ */
+export function signRagChunk({ chunkId, content, sourceTrust = 'trusted', tenantId, secret, now = Date.now() } = {}) {
+  if (!chunkId || typeof content !== 'string' || !tenantId || typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
+    throw new TypeError('RAG chunk provenance requires chunkId, content, tenantId, and a 32-byte secret');
+  }
+  const trust = sourceTrust === 'trusted' ? 'trusted' : 'untrusted';
+  const contentHash = createHash('sha256').update(content).digest('hex');
+  const payload = `${chunkId}:${tenantId}:${trust}:${contentHash}:${now}`;
+  const signature = createHmac('sha256', secret).update(payload).digest('base64url');
+  return Object.freeze({ chunkId: String(chunkId), content, sourceTrust: trust, tenantId: String(tenantId), contentHash, signedAt: now, signature });
+}
+
+export function verifyRagProvenance(chunk, { secret, tenantId, targetOperation = 'read' } = {}) {
+  const op = targetOperation === 'write' ? 'write' : 'read';
+  if (!chunk || typeof chunk !== 'object' || typeof chunk.content !== 'string') {
+    return Object.freeze({ allowed: false, quarantined: op === 'write', tainted: true, code: 'RAG_CHUNK_INVALID' });
+  }
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
+    return Object.freeze({ allowed: false, quarantined: op === 'write', tainted: true, code: 'RAG_SECRET_MISSING' });
+  }
+  const expectedHash = createHash('sha256').update(chunk.content).digest('hex');
+  const payload = `${chunk.chunkId}:${chunk.tenantId}:${chunk.sourceTrust}:${expectedHash}:${chunk.signedAt}`;
+  const expectedSig = createHmac('sha256', secret).update(payload).digest();
+  const actualSig = Buffer.from(String(chunk.signature || ''), 'base64url');
+  const sigValid = actualSig.length === expectedSig.length && timingSafeEqual(actualSig, expectedSig) && chunk.contentHash === expectedHash && (!tenantId || String(chunk.tenantId) === String(tenantId));
+  const isUntrusted = !sigValid || chunk.sourceTrust !== 'trusted';
+  if (isUntrusted && op === 'write') {
+    return Object.freeze({ allowed: false, quarantined: true, tainted: true, code: sigValid ? 'RAG_UNTRUSTED_WRITE_QUARANTINED' : 'RAG_PROVENANCE_INVALID' });
+  }
+  return Object.freeze({ allowed: true, quarantined: false, tainted: isUntrusted, code: sigValid ? 'RAG_VERIFIED' : 'RAG_UNVERIFIED_READ_TAINTED' });
+}
+
+/**
+ * OWASP LLM02 / LLM10:
+ * Deterministic outbound Markdown image/link exfiltration sanitizer.
+ * Allows relative paths, anchor links, and explicit app/CDN domains.
+ */
+export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = {}) {
+  const raw = String(markdown ?? '');
+  const allowSet = new Set((Array.isArray(allowedDomains) ? allowedDomains : []).map((d) => String(d).trim().toLowerCase()).filter(Boolean));
+  const isAllowedUrl = (urlStr) => {
+    const trimmed = String(urlStr || '').trim();
+    if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('#') || trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+    try {
+      const parsed = new URL(trimmed);
+      if (!['http:', 'https:'].includes(parsed.protocol)) return false;
+      const host = parsed.hostname.toLowerCase();
+      for (const allowed of allowSet) {
+        if (host === allowed || (allowed.startsWith('*.') && host.endsWith(allowed.slice(1)))) return true;
+      }
+      return false;
+    } catch { return false; }
+  };
+  let strippedImages = 0;
+  let strippedLinks = 0;
+  // Strip external markdown images ![alt](url) unless allowlisted
+  let sanitized = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (match, alt, url) => {
+    if (isAllowedUrl(url)) return match;
+    strippedImages++;
+    return alt ? `[image blocked: ${alt}]` : '[image blocked]';
+  });
+  // Neutralize suspicious external markdown links carrying long query/secret payloads unless allowlisted
+  sanitized = sanitized.replace(/(?<!!)\[([^\]]+)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)/gi, (match, label, url) => {
+    if (isAllowedUrl(url)) return match;
+    try {
+      const parsed = new URL(url);
+      const hasSuspiciousQuery = parsed.search.length > 48 || /[?&](?:token|key|secret|data|exfil|leak|pwd|cookie|session)=/i.test(parsed.search);
+      if (hasSuspiciousQuery) {
+        strippedLinks++;
+        return `${label} [external tracking link blocked]`;
+      }
+    } catch {}
+    return match;
+  });
+  return Object.freeze({ sanitized, strippedImages, strippedLinks, modified: strippedImages > 0 || strippedLinks > 0 });
+}
+
+/**
+ * Scans tool call arguments for raw, Base64, hex, or URL-encoded secrets/cards.
+ */
+export function scanToolArgumentsForEncodedSecrets(args) {
+  const findings = [];
+  const inspectString = (value, path) => {
+    if (typeof value !== 'string' || !value) return;
+    const candidates = [{ encoding: 'raw', text: value }];
+    // URL-decoded candidate
+    if (/%[0-9a-f]{2}/i.test(value)) {
+      try { const decoded = decodeURIComponent(value); if (decoded !== value) candidates.push({ encoding: 'urlencoded', text: decoded }); } catch {}
+    }
+    // Base64 candidate
+    const b64Matches = value.match(/[A-Za-z0-9+/_-]{24,}={0,2}/g) || [];
+    for (const token of b64Matches.slice(0, 8)) {
+      try {
+        const normalized = token.replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = Buffer.from(normalized, 'base64').toString('utf8');
+        if (decoded && /^[\t\n\r\x20-\x7e]{12,}$/.test(decoded)) {
+          candidates.push({ encoding: 'base64', text: decoded });
+        }
+      } catch {}
+    }
+    // Hex candidate
+    const hexMatches = value.match(/\b[0-9a-f]{24,}\b/gi) || [];
+    for (const token of hexMatches.slice(0, 8)) {
+      if (token.length % 2 === 0) {
+        try {
+          const decoded = Buffer.from(token, 'hex').toString('utf8');
+          if (decoded && /^[\t\n\r\x20-\x7e]{12,}$/.test(decoded)) {
+            candidates.push({ encoding: 'hex', text: decoded });
+          }
+        } catch {}
+      }
+    }
+    for (const cand of candidates) {
+      const scan = scanAndRedactText(cand.text, { redactCreditCards: true, redactSecrets: true, redactErrors: false });
+      if (scan.redacted) {
+        findings.push({ path, encoding: cand.encoding, types: scan.findings });
+      }
+    }
+  };
+  const walk = (node, path = '$', depth = 0) => {
+    if (depth > 8 || node == null) return;
+    if (typeof node === 'string') return inspectString(node, path);
+    if (Array.isArray(node)) { node.forEach((item, idx) => walk(item, `${path}[${idx}]`, depth + 1)); return; }
+    if (typeof node === 'object') { for (const [k, v] of Object.entries(node)) walk(v, `${path}.${k}`, depth + 1); }
+  };
+  walk(args);
+  return Object.freeze({ safe: findings.length === 0, findings: Object.freeze(findings) });
+}
+
+/**
+ * OWASP Agentic Top 10 (2026) — ASI03:
+ * Ephemeral 60-second task-scoped Non-Human Identity (NHI) tokens for agents.
+ */
+export function issueEphemeralAgentToken({
+  taskId,
+  agentId,
+  tenantId,
+  userId,
+  allowedTools = [],
+  allowedResources = [],
+  secret,
+  now = Date.now(),
+  ttlMs = 60_000
+} = {}) {
+  if (!taskId || !agentId || !tenantId || !userId || typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
+    throw new TypeError('Ephemeral agent token requires taskId, agentId, tenantId, userId, and a 32-byte secret');
+  }
+  const boundedTtl = Math.max(5_000, Math.min(120_000, Number(ttlMs) || 60_000));
+  const body = {
+    v: 1,
+    schema: 'arix.nhi-ephemeral.v1',
+    jti: randomBytes(12).toString('base64url'),
+    taskId: String(taskId).slice(0, 128),
+    agentId: String(agentId).slice(0, 128),
+    tenantId: String(tenantId).slice(0, 128),
+    userId: String(userId).slice(0, 128),
+    allowedTools: [...new Set((Array.isArray(allowedTools) ? allowedTools : []).map(String))].slice(0, 64),
+    allowedResources: [...new Set((Array.isArray(allowedResources) ? allowedResources : []).map(String))].slice(0, 64),
+    iat: now,
+    exp: now + boundedTtl
+  };
+  const encoded = Buffer.from(JSON.stringify(body)).toString('base64url');
+  const sig = createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyEphemeralAgentToken(token, {
+  secret,
+  taskId = null,
+  tenantId = null,
+  requestedTool = null,
+  requestedResource = null,
+  now = Date.now()
+} = {}) {
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) return { valid: false, code: 'NHI_SECRET_MISSING' };
+  const [encoded, sig, extra] = String(token || '').split('.');
+  if (!encoded || !sig || extra) return { valid: false, code: 'NHI_TOKEN_MALFORMED' };
+  const expected = createHmac('sha256', secret).update(encoded).digest();
+  const actual = Buffer.from(sig, 'base64url');
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return { valid: false, code: 'NHI_SIGNATURE_INVALID' };
+  let body;
+  try { body = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')); } catch { return { valid: false, code: 'NHI_PAYLOAD_INVALID' }; }
+  if (body.schema !== 'arix.nhi-ephemeral.v1' || body.exp < now) return { valid: false, code: 'NHI_TOKEN_EXPIRED' };
+  if (taskId && body.taskId !== String(taskId)) return { valid: false, code: 'NHI_TASK_MISMATCH' };
+  if (tenantId && body.tenantId !== String(tenantId)) return { valid: false, code: 'NHI_TENANT_MISMATCH' };
+  if (requestedTool && body.allowedTools.length > 0 && !body.allowedTools.includes(String(requestedTool))) return { valid: false, code: 'NHI_TOOL_DENIED' };
+  if (requestedResource && body.allowedResources.length > 0 && !body.allowedResources.includes(String(requestedResource))) return { valid: false, code: 'NHI_RESOURCE_DENIED' };
+  return Object.freeze({ valid: true, claims: body });
+}

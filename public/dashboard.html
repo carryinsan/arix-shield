@@ -1,35 +1,460 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="ArixShield project telemetry and security policy dashboard."><title>Command center — ArixShield</title><link rel="stylesheet" href="/styles.css"><script src="/app.js" defer></script></head>
-<body data-page="dashboard"><header class="topbar"><div class="wrap nav"><a class="brand" href="/"><span class="brand-mark">A</span><span>ArixShield</span></a><nav class="nav-links"><a href="/">Platform</a><a href="/developer">Developer</a></nav><div class="nav-actions"><span class="microcopy" id="dash-user">Loading account…</span><button class="btn btn-secondary" id="logout" type="button">Sign out</button></div></div></header>
-<main class="dashboard-shell"><div class="wrap"><div class="dash-head"><div><div class="eyebrow"><span class="pulse"></span> Live command center</div><h1 id="project-title">Project telemetry</h1><p id="project-origin">Connecting to ArixShield control plane…</p></div><span class="status-pill" id="connection-status">CONNECTING</span></div><div id="threat-feed-warning" class="threat-warning hidden" role="status" aria-live="polite"></div>
-<div class="dash-grid"><article class="metric-card"><span>Total observed requests</span><strong id="metric-requests">—</strong><small>Recorded by ArixShield SDK / browser heartbeat</small></article><article class="metric-card"><span>Blocked attacks</span><strong id="metric-blocked">—</strong><small>Enforced threat decisions</small></article><article class="metric-card"><span>Trapped key events</span><strong id="metric-trapped">—</strong><small>Canary use and failed DPoP</small></article><article class="metric-card"><span>Active visitors</span><strong id="metric-visitors">—</strong><small>Unique DPoP visitors in last 60 seconds</small></article></div>
-<div class="dash-two"><section class="card">
-<div class="snippet-toolbar"><div><h2>Security health &amp; quick lock</h2><p class="card-sub">Live score computed strictly from your active controls and verified audit chain.</p></div><span class="status-tag" id="health-grade">—</span></div>
-<div class="inline-form mt-12 items-center"><strong id="health-score">Calculating score…</strong><button class="btn btn-secondary" id="verify-setup-btn" type="button">3-Second Setup Check</button><button class="btn btn-secondary" id="lock-learning-btn" type="button">1-Click Lock Learning</button><button class="btn btn-secondary" id="download-compliance-report" type="button">Export Security Proof Report</button></div>
-<div class="terminal compact-terminal mt-12" id="health-fixes">Checking active controls…</div>
-<div class="notice" id="setup-verify-notice" role="status"></div>
-</section>
-<section class="card">
-<div class="snippet-toolbar"><div><h2>Emergency panic &amp; 1-click presets</h2><p class="card-sub">Tighten defenses instantly during an attack or apply a safe zero-config profile.</p></div><span class="status-tag" id="panic-status">NORMAL</span></div>
-<div class="inline-form mt-12"><button class="btn btn-danger" id="panic-mode-btn" type="button">Activate Panic Mode</button></div>
-<div class="preset-row mt-12"><button class="btn btn-secondary preset-btn" data-preset="ecommerce" type="button">E-Commerce</button><button class="btn btn-secondary preset-btn" data-preset="saas" type="button">SaaS &amp; API</button><button class="btn btn-secondary preset-btn" data-preset="ai" type="button">AI &amp; Chatbot</button><button class="btn btn-secondary preset-btn" data-preset="content" type="button">Content</button></div>
-<div class="notice" id="panic-notice" role="status"></div>
-</section></div>
-<section class="card mt-12"><div class="snippet-toolbar"><div><h2>Plain-English attack storyteller</h2><p class="card-sub">Real blocked events translated into clear human summaries.</p></div><span class="status-tag" id="story-count">0 stories</span></div><div class="terminal compact-terminal" id="attack-stories">No recent attacks to narrate.</div></section>
-<div class="dash-two mt-12"><section class="card"><div class="snippet-toolbar"><div><h2>Self-red-teaming pulse &amp; adaptive shield</h2><p class="card-sub">Runs live attack &amp; zero-false-positive checks locally at $0 external cost.</p></div><span class="status-tag" id="red-team-status">PENDING</span></div><div class="inline-form mt-12"><button class="btn btn-secondary" id="run-red-team-btn" type="button">Run Self-Red-Team Pulse</button></div><div class="terminal compact-terminal mt-12" id="red-team-summary">Waiting for daily cron or manual pulse…</div><div class="notice" id="red-team-notice" role="status"></div></section><section class="card"><div class="snippet-toolbar"><div><h2>Phoenix Mode &amp; Canary Tripwire</h2><p class="card-sub">Instant Key Epoch rotation, forced admin/payout/export step-up, and surgical route quarantine.</p></div><span class="status-tag" id="phoenix-status">STANDBY</span></div><div class="inline-form mt-12"><strong class="microcopy" id="phoenix-epoch">Key Epoch: 1</strong><button class="btn btn-danger" id="phoenix-toggle-btn" type="button">Trigger Phoenix Mode</button></div><div class="field mt-12"><label for="canary-key-value">Plantable Canary Tripwire Key</label><input id="canary-key-value" type="text" readonly value=""></div><div class="notice" id="phoenix-notice" role="status"></div></section></div>
-<div class="dash-two"><section class="card"><div class="snippet-toolbar"><div><h2>Live visitors</h2><p class="card-sub">Refreshes while this dashboard is open · last-seen window: 60 seconds</p></div><span class="status-tag" id="visitor-count">0 active</span></div><div class="table-wrap"><table><thead><tr><th>Visitor / IP hint</th><th>Location / ASN</th><th>Path</th><th>PoP</th></tr></thead><tbody id="visitor-table"><tr><td colspan="4" class="empty">No visitor events yet.</td></tr></tbody></table></div></section><section class="card"><div class="snippet-toolbar"><div><h2>Hacker cinema</h2><p class="card-sub">Recent threat and Phantom Sandbox events</p></div><span class="status-tag blocked">Threat feed</span></div><div class="terminal-small" id="threat-terminal">Waiting for threat events…</div></section></div>
-<div class="dash-two"><section class="card"><h2>Application origins</h2><p class="card-sub">Edit the origin for your app and up to 10 additional origins. Changes are saved immediately and apply to the next browser telemetry request without a redeployment.</p><form id="origins-form" class="form-grid"><div class="field"><label for="primary-origin">Primary app origin</label><input id="primary-origin" name="origin" type="url" inputmode="url" maxlength="240" placeholder="https://example.com" required><small class="muted-note">Enter only the scheme and host, for example https://app.example.com. Do not include a path.</small></div><div class="field"><label for="custom-origins">Additional allowed origins (comma-separated, maximum 10)</label><textarea id="custom-origins" name="customOrigins" rows="3" spellcheck="false" placeholder="https://staging.example.com, https://admin.example.com"></textarea><small class="muted-note">Use exact HTTPS origins. Localhost is allowed for development. Duplicate entries are removed automatically.</small></div><div class="inline-form"><button class="btn btn-primary" id="save-origins" type="submit">Save origins</button><span class="microcopy" id="origin-count">Loading configured origins…</span></div><div class="notice" id="origins-notice" role="status"></div></form><p class="muted-note">Saved origins are checked against each incoming browser telemetry request. The allowlist takes effect on the next request.</p></section>
-<section class="card" id="account-security"><h2>Account security</h2><p class="card-sub">Manage authenticator MFA, hardware-backed passkeys, active device sessions and server-key rotation. Sensitive changes require re-authentication.</p><div class="policy-grid"><div class="policy-item"><div><strong>Authenticator MFA</strong><small id="totp-status">Loading MFA state…</small></div><button class="btn btn-secondary" id="totp-start" type="button">Set up TOTP</button></div><div class="policy-item"><div><strong>Passkeys</strong><small id="passkey-status">Loading passkeys…</small></div><button class="btn btn-secondary" id="passkey-add" type="button">Add passkey</button></div></div><div id="totp-enrollment" class="field hidden"><label>Authenticator setup secret</label><code id="totp-secret" class="key-value"></code><label>Provisioning URI</label><textarea id="totp-uri" rows="2" readonly></textarea><label for="totp-confirm-code">Enter the current six-digit authenticator code</label><input id="totp-confirm-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"><button class="btn btn-primary" id="totp-confirm" type="button">Confirm and enable MFA</button></div><div class="key-row"><strong>Change account password</strong><form id="password-change-form" class="form-grid"><div class="field"><label for="password-current">Current password</label><input id="password-current" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></div><div class="field"><label for="password-new">New password</label><input id="password-new" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small class="muted-note">Use 12–128 characters. Common, breached, ArixShield, email and project-name passwords are rejected.</small></div><div class="field"><label for="password-confirm">Confirm new password</label><input id="password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div><div class="inline-form"><button class="btn btn-secondary" id="change-password" type="submit">Change password</button></div><div class="notice" id="password-change-notice" role="status"></div></form></div><div id="totp-disable-panel" class="field hidden"><label for="totp-disable-code">Authenticator code to disable MFA</label><input id="totp-disable-code" inputmode="numeric" maxlength="6"><label for="totp-disable-password">Current password</label><input id="totp-disable-password" type="password" autocomplete="current-password"><button class="btn btn-secondary" id="totp-disable" type="button">Disable TOTP MFA</button></div><div class="key-row"><strong>Registered passkeys</strong><div id="passkey-list" class="terminal compact-terminal">No passkeys loaded.</div></div><div class="key-row"><strong>Active sessions</strong><div class="inline-form"><button class="btn btn-secondary" id="refresh-sessions" type="button">Refresh sessions</button></div><div id="session-list" class="terminal compact-terminal">Loading sessions…</div></div><div class="key-row"><strong>Rotate server integration key</strong><p class="muted-note">The replacement secret is shown only once. The old key can remain valid for the selected grace period. Immediate revocation invalidates the old key on the next control-plane request.</p><div class="field"><label for="rotate-password">Current password</label><input id="rotate-password" type="password" autocomplete="current-password"><label for="rotate-totp">Authenticator code (if enabled)</label><input id="rotate-totp" inputmode="numeric" maxlength="6"><label for="rotate-grace">Old-key grace period (seconds; 0–86400)</label><input id="rotate-grace" type="number" min="0" max="86400" value="3600"><button class="btn btn-primary" id="rotate-key" type="button">Rotate server key</button><div id="rotated-key-panel" class="hidden"><label>New server key — copy and update your deployment environment</label><code id="rotated-server-key" class="key-value"></code></div></div></div><div class="notice" id="security-notice" role="status"></div></section>
-<section class="card"><h2>Security policy</h2><p class="card-sub">Changes are stored in your project record in Redis.</p><div class="policy-grid"><div class="policy-item"><div><strong>Enforcement mode</strong><small>Observe findings or block matching requests</small></div><select id="policy-mode"><option value="ENFORCE">ENFORCE</option><option value="DRY_RUN">DRY_RUN</option></select></div><div class="policy-item"><div><strong>Datacenter ASN checks</strong><small>Apply to login, signup and checkout paths only</small></div><input class="toggle" id="policy-dc" type="checkbox" aria-label="Toggle datacenter ASN checks"></div><div class="policy-item"><div><strong>Deception responses</strong><small>Known invalid proofs and canary keys get synthetic data</small></div><input class="toggle" id="policy-deception" type="checkbox" aria-label="Toggle deception responses"></div><div class="policy-item"><div><strong>Credential abuse protection</strong><small>Back off actors with repeated failed authentication responses</small></div><input class="toggle" id="policy-abuse" type="checkbox" aria-label="Toggle credential abuse protection"></div><div class="policy-item"><div><strong>Threat feed checks</strong><small>Block IPs found in configured Spamhaus, FireHOL and Tor feeds</small></div><input class="toggle" id="policy-feeds" type="checkbox" aria-label="Toggle threat feed checks"></div><div class="policy-item"><div><strong>Geo-velocity detection</strong><small>Flag implausible location changes; does not freeze accounts automatically</small></div><input class="toggle" id="policy-geo" type="checkbox" aria-label="Toggle geo velocity detection"></div><div class="policy-item"><div><strong>Shadow API catalog</strong><small>Record normalized method and route inventory from SDK outcomes</small></div><input class="toggle" id="policy-shadow" type="checkbox" aria-label="Toggle shadow API catalog"></div><div class="policy-item"><div><strong>Forensic request replay</strong><small>Store sanitized metadata for failed requests (no bodies or auth headers)</small></div><input class="toggle" id="policy-forensic" type="checkbox" aria-label="Toggle forensic request replay"></div><div class="policy-item"><div><strong>Smart learning mode</strong><small>Observe traffic and auto-learn routes before locking strict enforcement</small></div><input class="toggle" id="policy-learning" type="checkbox" aria-label="Toggle smart learning mode"></div><div class="policy-item"><div><strong>Privacy-safe Hive Immunity</strong><small>Apply invisible PoW friction to anonymized repeat attackers across opt-in sites</small></div><input class="toggle" id="policy-hive" type="checkbox" aria-label="Toggle Hive Immunity"></div><div class="policy-item"><div><strong>Browser skimmer guard</strong><small>Block unauthorized third-party scripts from exfiltrating password or payment fields</small></div><input class="toggle" id="policy-skimmer" type="checkbox" aria-label="Toggle browser skimmer guard"></div><div class="policy-item"><div><strong>Outbound response DLP</strong><small>Automatically redact leaked secrets, keys, and Luhn-verified payment cards</small></div><input class="toggle" id="policy-dlp" type="checkbox" aria-label="Toggle outbound response DLP"></div><div class="policy-item"><div><strong>Race-condition lock</strong><small>Deduplicate double-taps and block parallel double-spend attacks atomically</small></div><input class="toggle" id="policy-idempotency" type="checkbox" aria-label="Toggle race-condition lock"></div></div><div class="field mt-12"><label for="policy-alert-webhook">Optional HTTPS incident alert webhook</label><input id="policy-alert-webhook" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://alerts.example.com/arixshield"><small class="muted-note">Alerts are HMAC-SHA256 signed with the existing ARIX_MASTER_SECRET. No additional API key is required by ArixShield; the receiving service must verify the signature header.</small></div><div class="policy-item"><div><strong>Automatic incident containment</strong><small>Explicitly opt in to switching DRY_RUN projects to ENFORCE after critical incident signals.</small></div><input class="toggle" id="policy-auto-containment" type="checkbox" aria-label="Toggle automatic incident containment"></div><div class="inline-form policy-save-row"><label for="policy-limit" class="microcopy">Requests / minute</label><input id="policy-limit" type="number" min="10" max="10000" value="120"><button class="btn btn-primary" id="save-policy" type="button">Save policy</button></div><p class="muted-note policy-note">Long-lived Slowloris tarpit streams are deliberately not offered on serverless functions; they can exhaust the service and affect legitimate traffic. The deception response is bounded and immediate.</p><div class="notice" id="policy-notice" role="status"></div></section></div>
-<div class="dash-two"><section class="card"><h2>External analytics</h2><p class="card-sub">Aggregates are queried from your configured ClickHouse or Tinybird endpoint; absent providers are not replaced with sample data.</p><div class="analytics-grid"><div><small>Requests (24h)</small><strong id="analytics-requests">Not configured</strong></div><div><small>Blocked (24h)</small><strong id="analytics-blocked">—</strong></div><div><small>P50 latency</small><strong id="analytics-p50">—</strong></div><div><small>P95 latency</small><strong id="analytics-p95">—</strong></div><div><small>P99 latency</small><strong id="analytics-p99">—</strong></div><div><small>4xx / 5xx</small><strong id="analytics-errors">—</strong></div></div><div class="muted-note" id="audit-root">Audit root: waiting for a signed GitHub anchor.</div><div class="inline-form mt-12 items-center"><strong class="microcopy" id="audit-witness-status">Local audit witness: waiting for a verified chain.</strong><button class="btn btn-secondary" id="download-audit-bundle" type="button" disabled>Export signed JSONL evidence</button></div></section><section class="card"><h2>Attacker correlation graph</h2><p class="card-sub">Correlates observed blocked events by shared network or JA4 hints when the hosting platform supplies them. These are indicators, not proof of common ownership.</p><canvas id="attacker-graph" width="640" height="280" aria-label="Correlation graph of observed threat events"></canvas><div class="microcopy" id="attacker-graph-note">Waiting for threat telemetry.</div></section><section class="card"><h2>Observed API catalog &amp; shadow route lock</h2><p class="card-sub">Normalized routes observed by SDK instrumentation. Lock forgotten or zombie endpoints with one click.</p><div class="terminal compact-terminal" id="api-catalog">Enable Shadow API catalog to observe routes.</div><div class="inline-form mt-12"><input id="shadow-route-input" type="text" maxlength="200" placeholder="POST /api/v1/old-debug"><button class="btn btn-secondary" id="lock-shadow-route-btn" type="button">Lock route</button></div><div class="notice" id="shadow-route-notice" role="status"></div><div class="field mt-12"><label for="trust-badge-snippet">Optional CSP-safe Trust Badge</label><input id="trust-badge-snippet" type="text" readonly value=""></div></section></div>
-<div class="dash-two"><section class="card"><h2>Sanitized forensic replay</h2><p class="card-sub">Request metadata only. Bodies, cookies and authorization values are deliberately excluded.</p><div class="terminal compact-terminal" id="forensic-replay">Enable forensic replay to collect failed-request metadata.</div></section><section class="card"><h2>Forensic watermark decoder</h2><p class="card-sub">Paste leaked text or JSON containing an ArixShield zero-width marker.</p><div class="field"><label for="leak-input">Leaked content</label><textarea id="leak-input" placeholder="Paste a suspected leaked record or text snippet…"></textarea></div><button class="btn btn-primary decode-button" id="decode-leak" type="button">Decode origin</button><div class="notice" id="decode-notice" role="status"></div><div id="decode-result" class="key-row hidden decode-result"></div></section></div><p class="muted-note">Network IP, country and ASN are telemetry hints supplied by the hosting platform and are not treated as cryptographic identity. Dashboard polling is active only while this page is open.</p></div></main>
-<footer class="footer"><div class="wrap footer-inner"><span>© 2026 ArixShield</span><span><a href="/">Home</a> · <a href="/developer">Developer access</a></span></div></footer>
-<dialog id="step-up-modal" class="step-up-dialog" aria-labelledby="step-up-title" aria-describedby="step-up-description">
-  <form id="step-up-form" novalidate>
-    <div class="step-up-heading"><span class="eyebrow">Security confirmation</span><h2 id="step-up-title">Confirm your identity</h2><p id="step-up-description">Re-enter your credentials to continue.</p></div>
-    <div id="step-up-password-field" class="field"><label for="step-up-password">Current password</label><input id="step-up-password" type="password" autocomplete="current-password" maxlength="128" required></div>
-    <div id="step-up-totp-field" class="field hidden"><label for="step-up-totp">Authenticator code</label><input id="step-up-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
-    <div class="inline-form step-up-actions"><button id="step-up-cancel" class="btn btn-secondary" type="button">Cancel</button><button class="btn btn-primary" type="submit">Continue securely</button></div>
-  </form>
-</dialog>
-</body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ArixShield live command center, 2-key bundle management, and security policy dashboard.">
+  <title>Command Center — ArixShield</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-page="dashboard">
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="brand-mark">A</span><span>ArixShield</span></a>
+      <nav class="nav-links">
+        <a href="/">Platform</a>
+        <a href="/developer">Developer</a>
+        <a class="active" href="/dashboard">Dashboard</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="btn btn-accent" id="open-advanced-ram-btn" type="button">Advanced: Local-RAM Shield</button>
+        <span class="microcopy" id="dash-user">Loading account…</span>
+        <button class="btn btn-secondary" id="logout" type="button">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard-shell">
+    <div class="wrap">
+      <div class="dash-head">
+        <div>
+          <div class="eyebrow"><span class="pulse"></span> Live Command Center</div>
+          <h1 id="project-title">Project telemetry</h1>
+          <p id="project-origin">Connecting to ArixShield control plane…</p>
+        </div>
+        <div class="dash-head-actions">
+          <span class="status-pill" id="connection-status">CONNECTING</span>
+        </div>
+      </div>
+
+      <div id="threat-feed-warning" class="threat-warning hidden" role="status" aria-live="polite"></div>
+
+      <div class="dash-grid">
+        <article class="metric-card"><span>Total observed requests</span><strong id="metric-requests">—</strong><small>Recorded by ArixShield inspect / browser</small></article>
+        <article class="metric-card"><span>Blocked attacks</span><strong id="metric-blocked">—</strong><small>Enforced threat decisions</small></article>
+        <article class="metric-card"><span>Trapped key events</span><strong id="metric-trapped">—</strong><small>Canary use, Shadow-Twin &amp; failed DPoP</small></article>
+        <article class="metric-card"><span>Active visitors</span><strong id="metric-visitors">—</strong><small>Unique DPoP visitors in last 60 seconds</small></article>
+      </div>
+
+      <!-- Featured: 2-Key Bundle, Zero-Downtime Rotation & One-Switch Rollout -->
+      <section class="card card-featured mt-12">
+        <div class="snippet-toolbar">
+          <div>
+            <h2>2-Key Bundle &amp; One-Switch Rollout</h2>
+            <p class="card-sub">Rotate your Frontend (<code>ARIX_LIVE_</code>) + Backend (<code>ARIX_SECRET_</code>) bundle with zero downtime, or toggle OBSERVE ↔ ENFORCE in one click.</p>
+          </div>
+          <div class="inline-form">
+            <span class="status-tag" id="bundle-epoch-pill">Key Epoch 1</span>
+            <span class="status-pill" id="bundle-mode-pill">ENFORCE</span>
+          </div>
+        </div>
+
+        <div class="bundle-grid">
+          <div>
+            <strong>Zero-Downtime Key Bundle Rotation</strong>
+            <p class="muted-note">Generates a fresh <code>ARIX_LIVE_</code> + <code>ARIX_SECRET_</code> + canary seed and increments <code>keyEpoch</code>. Both old and new bundles stay valid during the grace window so live traffic never breaks.</p>
+            <div class="bundle-controls">
+              <select id="bundle-grace-select" aria-label="Grace window duration">
+                <option value="3600">Grace: 1 hour</option>
+                <option value="86400" selected>Grace: 24 hours (Recommended)</option>
+                <option value="259200">Grace: 72 hours</option>
+              </select>
+              <label class="checkbox-pill">
+                <input id="bundle-emergency-revoke" type="checkbox">
+                <span>Emergency Revoke Now (0s grace)</span>
+              </label>
+              <button class="btn btn-primary" id="generate-key-bundle-btn" type="button">Generate New Key Bundle</button>
+            </div>
+            <div id="bundle-grace-banner" class="grace-banner hidden" role="status">
+              <span id="bundle-grace-text">Old key bundle grace window active.</span>
+              <button class="btn btn-danger" id="revoke-old-bundle-btn" type="button">Revoke Old Bundle Now</button>
+            </div>
+          </div>
+
+          <div class="rollout-box">
+            <div class="rollout-row">
+              <div>
+                <strong>One-Switch Rollout</strong>
+                <div class="muted-note">New key bundles start in <strong>OBSERVE</strong> mode (logs attacks, blocks 0 real users). Flip to <strong>ENFORCE</strong> when verified.</div>
+              </div>
+              <button class="btn btn-secondary" id="toggle-rollout-mode" type="button">Switch to OBSERVE</button>
+            </div>
+            <div class="muted-note">Unified endpoint: <code>POST https://arix-shield.vercel.app/api/shield</code> · <code>action: "inspect"</code></div>
+          </div>
+        </div>
+
+        <div id="new-bundle-reveal" class="keys-panel">
+          <div class="notice success show">New 2-Key Bundle active. Copy your Backend Secret now — it will not be displayed again.</div>
+          <div class="key-row"><label>New Frontend Key (ARIX_LIVE_...)</label><div class="key-value"><code id="bundle-new-live">—</code><button class="copy-btn" data-copy-target="bundle-new-live" type="button">Copy</button></div></div>
+          <div class="key-row"><label>New Backend Key (ARIX_SECRET_...)</label><div class="key-value"><code id="bundle-new-secret">—</code><button class="copy-btn" data-copy-target="bundle-new-secret" type="button">Copy</button></div></div>
+          <div class="key-row"><label>New Canary Key (ARIX_CANARY_...)</label><div class="key-value"><code id="bundle-new-canary">—</code><button class="copy-btn" data-copy-target="bundle-new-canary" type="button">Copy</button></div></div>
+        </div>
+        <div class="notice" id="bundle-notice" role="status"></div>
+      </section>
+
+      <!-- Row 1: Health & Panic -->
+      <div class="dash-two mt-16">
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Security health &amp; quick lock</h2><p class="card-sub">Live score computed strictly from your active controls and verified audit chain.</p></div>
+            <span class="status-tag" id="health-grade">—</span>
+          </div>
+          <div class="inline-form mt-12 items-center">
+            <strong id="health-score">Calculating score…</strong>
+            <button class="btn btn-secondary" id="verify-setup-btn" type="button">3-Second Setup Check</button>
+            <button class="btn btn-secondary" id="lock-learning-btn" type="button">1-Click Lock Learning</button>
+            <button class="btn btn-secondary" id="download-compliance-report" type="button">Export Proof Report</button>
+          </div>
+          <div class="terminal compact-terminal mt-12" id="health-fixes">Checking active controls…</div>
+          <div class="notice" id="setup-verify-notice" role="status"></div>
+        </section>
+
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Emergency panic &amp; 1-click presets</h2><p class="card-sub">Tighten defenses instantly during an attack or apply a safe zero-config profile.</p></div>
+            <span class="status-tag" id="panic-status">NORMAL</span>
+          </div>
+          <div class="inline-form mt-12">
+            <button class="btn btn-danger" id="panic-mode-btn" type="button">Activate Panic Mode</button>
+          </div>
+          <div class="preset-row mt-12">
+            <button class="btn btn-secondary preset-btn" data-preset="ecommerce" type="button">E-Commerce</button>
+            <button class="btn btn-secondary preset-btn" data-preset="saas" type="button">SaaS &amp; API</button>
+            <button class="btn btn-secondary preset-btn" data-preset="ai" type="button">AI &amp; Chatbot</button>
+            <button class="btn btn-secondary preset-btn" data-preset="content" type="button">Content</button>
+          </div>
+          <div class="notice" id="panic-notice" role="status"></div>
+        </section>
+      </div>
+
+      <!-- Row 2: Live Visitors & Hacker Cinema -->
+      <div class="dash-two">
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Live visitors</h2><p class="card-sub">Refreshes while this dashboard is open · last-seen window: 60 seconds</p></div>
+            <span class="status-tag" id="visitor-count">0 active</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Visitor / IP hint</th><th>Location / ASN</th><th>Path</th><th>PoP</th></tr></thead>
+              <tbody id="visitor-table"><tr><td colspan="4" class="empty">No visitor events yet.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Hacker cinema</h2><p class="card-sub">Recent threat, Shadow-Twin &amp; Phantom Sandbox events</p></div>
+            <span class="status-tag blocked">Threat feed</span>
+          </div>
+          <div class="terminal-small" id="threat-terminal">Waiting for threat events…</div>
+        </section>
+      </div>
+
+      <!-- Row 3: Attacker Correlation Graph (Bounded Frame!) & Plain-English Storyteller -->
+      <div class="dash-two">
+        <section class="card">
+          <h2>Attacker correlation graph</h2>
+          <p class="card-sub">Correlates observed blocked events by shared network or JA4 hints. Bounded viewport prevents layout drift.</p>
+          <div class="graph-frame">
+            <canvas id="attacker-graph" aria-label="Correlation graph of observed threat events"></canvas>
+          </div>
+          <div class="microcopy" id="attacker-graph-note">Waiting for threat telemetry.</div>
+        </section>
+
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Plain-English attack storyteller</h2><p class="card-sub">Real blocked events translated into clear human summaries.</p></div>
+            <span class="status-tag" id="story-count">0 stories</span>
+          </div>
+          <div class="terminal compact-terminal" id="attack-stories">No recent attacks to narrate.</div>
+        </section>
+      </div>
+
+      <!-- Row 4: Self-Red-Teaming & Phoenix Mode -->
+      <div class="dash-two">
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Self-red-teaming pulse &amp; adaptive shield</h2><p class="card-sub">Runs live attack &amp; zero-false-positive checks locally at $0 external cost.</p></div>
+            <span class="status-tag" id="red-team-status">PENDING</span>
+          </div>
+          <div class="inline-form mt-12"><button class="btn btn-secondary" id="run-red-team-btn" type="button">Run Self-Red-Team Pulse</button></div>
+          <div class="terminal compact-terminal mt-12" id="red-team-summary">Waiting for daily cron or manual pulse…</div>
+          <div class="notice" id="red-team-notice" role="status"></div>
+        </section>
+
+        <section class="card">
+          <div class="snippet-toolbar">
+            <div><h2>Phoenix Mode &amp; Canary Tripwire</h2><p class="card-sub">Instant Key Epoch rotation, forced admin/payout/export step-up, and surgical route quarantine.</p></div>
+            <span class="status-tag" id="phoenix-status">STANDBY</span>
+          </div>
+          <div class="inline-form mt-12">
+            <strong class="microcopy" id="phoenix-epoch">Key Epoch: 1</strong>
+            <button class="btn btn-danger" id="phoenix-toggle-btn" type="button">Trigger Phoenix Mode</button>
+          </div>
+          <div class="field mt-12">
+            <label for="canary-key-value">Plantable Canary Tripwire Key</label>
+            <input id="canary-key-value" type="text" readonly value="">
+          </div>
+          <div class="notice" id="phoenix-notice" role="status"></div>
+        </section>
+      </div>
+
+      <!-- Row 5: External Analytics & Observed API Catalog -->
+      <div class="dash-two">
+        <section class="card">
+          <h2>External analytics &amp; audit witness</h2>
+          <p class="card-sub">Aggregates are queried from your configured ClickHouse or Tinybird endpoint; absent providers are not replaced with sample data.</p>
+          <div class="analytics-grid">
+            <div><small>Requests (24h)</small><strong id="analytics-requests">Not configured</strong></div>
+            <div><small>Blocked (24h)</small><strong id="analytics-blocked">—</strong></div>
+            <div><small>P50 latency</small><strong id="analytics-p50">—</strong></div>
+            <div><small>P95 latency</small><strong id="analytics-p95">—</strong></div>
+            <div><small>P99 latency</small><strong id="analytics-p99">—</strong></div>
+            <div><small>4xx / 5xx</small><strong id="analytics-errors">—</strong></div>
+          </div>
+          <div class="muted-note" id="audit-root">Audit root: waiting for a signed GitHub anchor.</div>
+          <div class="inline-form mt-12 items-center">
+            <strong class="microcopy" id="audit-witness-status">Local audit witness: waiting for a verified chain.</strong>
+            <button class="btn btn-secondary" id="download-audit-bundle" type="button" disabled>Export signed JSONL evidence</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Observed API catalog &amp; shadow route lock</h2>
+          <p class="card-sub">Normalized routes observed by SDK instrumentation. Lock forgotten or zombie endpoints with one click.</p>
+          <div class="terminal compact-terminal" id="api-catalog">Enable Shadow API catalog to observe routes.</div>
+          <div class="inline-form mt-12">
+            <input id="shadow-route-input" type="text" maxlength="200" placeholder="POST /api/v1/old-debug">
+            <button class="btn btn-secondary" id="lock-shadow-route-btn" type="button">Lock route</button>
+          </div>
+          <div class="notice" id="shadow-route-notice" role="status"></div>
+          <div class="field mt-12">
+            <label for="trust-badge-snippet">Optional CSP-safe Trust Badge</label>
+            <input id="trust-badge-snippet" type="text" readonly value="">
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 6: Application Origins & Security Policy -->
+      <div class="dash-two">
+        <section class="card">
+          <h2>Application origins</h2>
+          <p class="card-sub">Edit your primary origin and up to 10 additional origins. Takes effect on the next browser request without redeployment.</p>
+          <form id="origins-form" class="form-grid">
+            <div class="field">
+              <label for="primary-origin">Primary app origin</label>
+              <input id="primary-origin" name="origin" type="url" inputmode="url" maxlength="240" placeholder="https://example.com" required>
+              <small class="muted-note">Scheme and host only, e.g. https://app.example.com (no trailing path).</small>
+            </div>
+            <div class="field">
+              <label for="custom-origins">Additional allowed origins (comma-separated, max 10)</label>
+              <textarea id="custom-origins" name="customOrigins" rows="3" spellcheck="false" placeholder="https://staging.example.com, https://admin.example.com"></textarea>
+            </div>
+            <div class="inline-form">
+              <button class="btn btn-primary" id="save-origins" type="submit">Save origins</button>
+              <span class="microcopy" id="origin-count">Loading configured origins…</span>
+            </div>
+            <div class="notice" id="origins-notice" role="status"></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2>Security policy</h2>
+          <p class="card-sub">Stored in your project record and synced automatically to <code>action: "inspect"</code> and <code>arix-client.js</code>.</p>
+          <div class="policy-grid">
+            <div class="policy-item"><div><strong>Enforcement mode</strong><small>OBSERVE (DRY_RUN) or ENFORCE</small></div><select id="policy-mode"><option value="ENFORCE">ENFORCE</option><option value="DRY_RUN">OBSERVE (DRY_RUN)</option></select></div>
+            <div class="policy-item"><div><strong>Datacenter ASN checks</strong><small>Login, signup &amp; checkout paths</small></div><input class="toggle" id="policy-dc" type="checkbox" aria-label="Toggle datacenter ASN checks"></div>
+            <div class="policy-item"><div><strong>Deception responses</strong><small>Shadow-Twin &amp; canary decoys</small></div><input class="toggle" id="policy-deception" type="checkbox" aria-label="Toggle deception responses"></div>
+            <div class="policy-item"><div><strong>Credential abuse protection</strong><small>Back off repeated failed auth</small></div><input class="toggle" id="policy-abuse" type="checkbox" aria-label="Toggle credential abuse protection"></div>
+            <div class="policy-item"><div><strong>Threat feed checks</strong><small>Spamhaus, FireHOL &amp; Tor feeds</small></div><input class="toggle" id="policy-feeds" type="checkbox" aria-label="Toggle threat feed checks"></div>
+            <div class="policy-item"><div><strong>Geo-velocity detection</strong><small>Flag implausible location jumps</small></div><input class="toggle" id="policy-geo" type="checkbox" aria-label="Toggle geo velocity detection"></div>
+            <div class="policy-item"><div><strong>Shadow API catalog</strong><small>Inventory normalized routes</small></div><input class="toggle" id="policy-shadow" type="checkbox" aria-label="Toggle shadow API catalog"></div>
+            <div class="policy-item"><div><strong>Forensic request replay</strong><small>Sanitized metadata only</small></div><input class="toggle" id="policy-forensic" type="checkbox" aria-label="Toggle forensic request replay"></div>
+            <div class="policy-item"><div><strong>Smart learning mode</strong><small>Auto-learn routes before locking</small></div><input class="toggle" id="policy-learning" type="checkbox" aria-label="Toggle smart learning mode"></div>
+            <div class="policy-item"><div><strong>Privacy-safe Hive Immunity</strong><small>PoW friction for repeat attackers</small></div><input class="toggle" id="policy-hive" type="checkbox" aria-label="Toggle Hive Immunity"></div>
+            <div class="policy-item"><div><strong>Browser skimmer guard</strong><small>Block unauthorized exfiltration</small></div><input class="toggle" id="policy-skimmer" type="checkbox" aria-label="Toggle browser skimmer guard"></div>
+            <div class="policy-item"><div><strong>Outbound response DLP</strong><small>Redact leaked secrets &amp; cards</small></div><input class="toggle" id="policy-dlp" type="checkbox" aria-label="Toggle outbound response DLP"></div>
+            <div class="policy-item"><div><strong>Race-condition lock</strong><small>Atomic double-spend protection</small></div><input class="toggle" id="policy-idempotency" type="checkbox" aria-label="Toggle race-condition lock"></div>
+            <div class="policy-item"><div><strong>Auto incident containment</strong><small>Auto-enforce on critical incidents</small></div><input class="toggle" id="policy-auto-containment" type="checkbox" aria-label="Toggle automatic incident containment"></div>
+          </div>
+          <div class="field mt-12">
+            <label for="policy-alert-webhook">Optional HTTPS incident alert webhook</label>
+            <input id="policy-alert-webhook" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://alerts.example.com/arixshield">
+          </div>
+          <div class="inline-form policy-save-row">
+            <label for="policy-limit" class="microcopy">Requests / minute</label>
+            <input id="policy-limit" type="number" min="10" max="10000" value="120">
+            <button class="btn btn-primary" id="save-policy" type="button">Save policy</button>
+          </div>
+          <div class="notice" id="policy-notice" role="status"></div>
+        </section>
+      </div>
+
+      <!-- Row 7: Account Security & Forensic Replay / Watermark Decoder -->
+      <div class="dash-two">
+        <section class="card" id="account-security">
+          <h2>Account security &amp; 10-day sessions</h2>
+          <p class="card-sub">Manage MFA, passkeys, active 10-day sliding device sessions, and credentials.</p>
+          <div class="session-badge">Sessions persist for 10 inactive days and extend by 10 days on activity or re-login.</div>
+          <div class="policy-grid">
+            <div class="policy-item"><div><strong>Authenticator MFA</strong><small id="totp-status">Loading MFA state…</small></div><button class="btn btn-secondary" id="totp-start" type="button">Set up TOTP</button></div>
+            <div class="policy-item"><div><strong>Passkeys</strong><small id="passkey-status">Loading passkeys…</small></div><button class="btn btn-secondary" id="passkey-add" type="button">Add passkey</button></div>
+          </div>
+          <div id="totp-enrollment" class="field hidden">
+            <label>Authenticator setup secret</label><code id="totp-secret" class="key-value"></code>
+            <label>Provisioning URI</label><textarea id="totp-uri" rows="2" readonly></textarea>
+            <label for="totp-confirm-code">Enter the current six-digit authenticator code</label>
+            <input id="totp-confirm-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+            <button class="btn btn-primary" id="totp-confirm" type="button">Confirm and enable MFA</button>
+          </div>
+          <div id="totp-disable-panel" class="field hidden">
+            <label for="totp-disable-code">Authenticator code to disable MFA</label><input id="totp-disable-code" inputmode="numeric" maxlength="6">
+            <label for="totp-disable-password">Current password</label><input id="totp-disable-password" type="password" autocomplete="current-password">
+            <button class="btn btn-secondary" id="totp-disable" type="button">Disable TOTP MFA</button>
+          </div>
+          <div class="key-row">
+            <strong>Change account password</strong>
+            <form id="password-change-form" class="form-grid mt-12">
+              <div class="field"><label for="password-current">Current password</label><input id="password-current" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></div>
+              <div class="form-row">
+                <div class="field"><label for="password-new">New password</label><input id="password-new" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>
+                <div class="field"><label for="password-confirm">Confirm new password</label><input id="password-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>
+              </div>
+              <div class="inline-form"><button class="btn btn-secondary" id="change-password" type="submit">Change password</button></div>
+              <div class="notice" id="password-change-notice" role="status"></div>
+            </form>
+          </div>
+          <div class="key-row"><strong>Registered passkeys</strong><div id="passkey-list" class="terminal compact-terminal mt-12">No passkeys loaded.</div></div>
+          <div class="key-row">
+            <div class="snippet-toolbar"><strong>Active sessions (10-day sliding window)</strong><button class="btn btn-secondary" id="refresh-sessions" type="button">Refresh</button></div>
+            <div id="session-list" class="terminal compact-terminal">Loading sessions…</div>
+          </div>
+          <div class="key-row">
+            <strong>Single server-key rotation (legacy)</strong>
+            <p class="muted-note">Prefer the 2-Key Bundle card above to rotate both keys together with zero downtime.</p>
+            <div class="form-grid mt-12">
+              <div class="form-row">
+                <div class="field"><label for="rotate-password">Current password</label><input id="rotate-password" type="password" autocomplete="current-password"></div>
+                <div class="field"><label for="rotate-totp">Authenticator code (optional)</label><input id="rotate-totp" inputmode="numeric" maxlength="6"></div>
+              </div>
+              <div class="inline-form">
+                <label for="rotate-grace" class="microcopy">Grace (sec)</label>
+                <input id="rotate-grace" type="number" min="0" max="86400" value="3600">
+                <button class="btn btn-secondary" id="rotate-key" type="button">Rotate server key only</button>
+              </div>
+              <div id="rotated-key-panel" class="hidden"><label>New server key</label><code id="rotated-server-key" class="key-value"></code></div>
+            </div>
+          </div>
+          <div class="notice" id="security-notice" role="status"></div>
+        </section>
+
+        <section class="card">
+          <h2>Sanitized forensic replay</h2>
+          <p class="card-sub">Request metadata only. Bodies, cookies, and authorization values are stripped automatically.</p>
+          <div class="terminal compact-terminal" id="forensic-replay">Enable forensic replay to collect failed-request metadata.</div>
+
+          <h2 class="mt-16">Forensic watermark decoder</h2>
+          <p class="card-sub">Paste leaked text or JSON containing an ArixShield zero-width marker to trace its origin.</p>
+          <div class="field"><label for="leak-input">Leaked content</label><textarea id="leak-input" placeholder="Paste a suspected leaked record or text snippet…"></textarea></div>
+          <button class="btn btn-primary decode-button" id="decode-leak" type="button">Decode origin</button>
+          <div class="notice" id="decode-notice" role="status"></div>
+          <div id="decode-result" class="key-row hidden decode-result"></div>
+        </section>
+      </div>
+
+      <p class="muted-note">Network IP, country and ASN are telemetry hints supplied by the hosting platform and are not treated as cryptographic identity. Dashboard polling is active only while this page is open.</p>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>© 2026 ArixShield</span>
+      <span><a href="/">Home</a> · <a href="/developer">Developer access</a></span>
+    </div>
+  </footer>
+
+  <dialog id="step-up-modal" class="step-up-dialog" aria-labelledby="step-up-title" aria-describedby="step-up-description">
+    <form id="step-up-form" novalidate>
+      <div class="step-up-heading"><span class="eyebrow">Security confirmation</span><h2 id="step-up-title">Confirm your identity</h2><p id="step-up-description">Re-enter your credentials to continue.</p></div>
+      <div id="step-up-password-field" class="field"><label for="step-up-password">Current password</label><input id="step-up-password" type="password" autocomplete="current-password" maxlength="128" required></div>
+      <div id="step-up-totp-field" class="field hidden"><label for="step-up-totp">Authenticator code</label><input id="step-up-totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
+      <div class="inline-form step-up-actions"><button id="step-up-cancel" class="btn btn-secondary" type="button">Cancel</button><button class="btn btn-primary" type="submit">Continue securely</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="advanced-ram-modal" class="guide-dialog" aria-labelledby="ram-modal-title">
+    <div class="guide-dialog-inner">
+      <div class="guide-head">
+        <div>
+          <span class="eyebrow">Advanced · Node.js In-Process Protection</span>
+          <h2 id="ram-modal-title">Local-RAM Deep Shield — 0-to-Hero Integration Guide</h2>
+          <p>The 5 layers that physically inspect your server's private memory &amp; DB driver (cannot run remotely over HTTP).</p>
+          <div class="layer-pills">
+            <span class="layer-pill">L11 Bootstrap Lock</span>
+            <span class="layer-pill">L1 Capability Membrane</span>
+            <span class="layer-pill">L4 Taint Tracking</span>
+            <span class="layer-pill">L5 SQL AST Pinner</span>
+            <span class="layer-pill">L6 Prototype Guard</span>
+          </div>
+        </div>
+        <button class="btn btn-secondary" id="close-advanced-ram-top" type="button">Close</button>
+      </div>
+      <div class="guide-body">
+        <div class="guide-download-bar">
+          <div>
+            <strong>arix-local-ram-shield.mjs (Zero dependencies · Node 18+/20+/22+)</strong>
+            <div class="muted-note">Save this single ES module inside your Node.js repo as <code>security/arix-local-ram-shield.mjs</code>.</div>
+          </div>
+          <a class="btn btn-primary" href="/arix-local-ram-shield.mjs" download="arix-local-ram-shield.mjs">Download arix-local-ram-shield.mjs</a>
+        </div>
+        <div class="guide-step">
+          <h3><span class="docs-num">1</span> Place in your Node.js repo &amp; initialize at startup</h3>
+          <p>Paste at the very top of <code>server.mjs</code> / <code>app.js</code> to activate L11 Bootstrap Lock, L6 Prototype Freeze, L1 Capability Membrane, and L5 SQL AST Pinning:</p>
+          <pre class="code" id="dash-ram-step1">import { createLocalRamShield } from './security/arix-local-ram-shield.mjs';
+import express from 'express';
+import pg from 'pg';
+
+export const ramShield = createLocalRamShield({ mode: 'shadow', freezeIntrinsics: true });
+const app = express();
+app.use(ramShield.middleware);
+export const db = ramShield.wrapDb(new pg.Pool({ connectionString: process.env.DATABASE_URL }));</pre>
+          <div class="snippet-copy-row"><button class="copy-btn" data-copy-target="dash-ram-step1" type="button">Copy Step 1</button></div>
+        </div>
+        <div class="guide-step">
+          <h3><span class="docs-num">2</span> Combine with the 4-line Cloud Inspect call + L4 Taint &amp; L6 Canonical JSON</h3>
+          <p>Keep your 4-line <code>action: "inspect"</code> cloud guard at the top of routes, then parse JSON canonically and guard privileged sinks:</p>
+          <pre class="code" id="dash-ram-step2">const payload = ramShield.parseCanonicalJsonFrozen(req.body);
+const tainted = ramShield.taint(payload.note, 'http_body');
+const safeName = ramShield.sanitizeTainted(tainted, (v) => v.replace(/[^a-z0-9_-]/gi, ''));
+ramShield.assertUntaintedForSink(safeName, 'fs:write');
+const rows = await db.query('INSERT INTO orders (note) VALUES ($1)', [ramShield.readTaintedForDisplay(tainted)]);</pre>
+          <div class="snippet-copy-row"><button class="copy-btn" data-copy-target="dash-ram-step2" type="button">Copy Step 2</button></div>
+        </div>
+        <div class="guide-step">
+          <h3><span class="docs-num">3</span> Seal boot &amp; lock to Enforce mode</h3>
+          <p>After your tests or staging traffic teach every legitimate SQL shape and capability in <code>shadow</code> mode, call:</p>
+          <pre class="code" id="dash-ram-step3">const locked = ramShield.sealAndEnforce();
+console.log('Local-RAM Shield enforced:', locked.sqlShapes.length, 'SQL shapes pinned');</pre>
+          <div class="snippet-copy-row"><button class="copy-btn" data-copy-target="dash-ram-step3" type="button">Copy Step 3</button></div>
+        </div>
+      </div>
+      <div class="guide-foot">
+        <a class="btn btn-primary" href="/arix-local-ram-shield.mjs" download="arix-local-ram-shield.mjs">Download File</a>
+        <button class="btn btn-secondary" id="close-advanced-ram-bottom" type="button">Done</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

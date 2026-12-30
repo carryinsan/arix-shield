@@ -10,6 +10,7 @@ import { createInvisibleWatermarkMarker, createChameleonCanaryId, storeChameleon
 import { verifyRuntimeIntegrity } from './_lib/integrity.js';
 import { checkPreRedisProjectBudget, reportHiveSignal, getHiveRisk } from './_lib/control-plane-guard.js';
 import { createAntibodyEngine, createSurgicalQuarantineEngine, createZeroRedisPreFilter } from './_lib/adaptive-defense.js';
+import { runUnifiedCloudInspect, getCachedProject, setCachedProject } from './_lib/cloud-inspect.js';
 
 const hostedAdaptive = globalThis.__ARIX_HOSTED_ADAPTIVE__ ??= (() => {
   const antibodyEngine = createAntibodyEngine();
@@ -27,7 +28,7 @@ const localApiKeyCache = globalThis.__ARIX_LOCAL_API_KEY_CACHE__ ??= new Map();
 
 function responseCors(req, res, allowOrigin = '*') {
   res.setHeader('Access-Control-Allow-Origin', allowOrigin);
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Arix-Key, X-Arix-PoP, X-Arix-JWK, X-Arix-Server-Key, X-Arix-Clearance, X-Arix-Outage-PoW');
   res.setHeader('Access-Control-Max-Age', '600');
   res.setHeader('Vary', 'Origin');
@@ -192,7 +193,9 @@ async function browserVisit(body, req, res, mapping, project, inspection) {
   const origin = req.headers?.origin;
   if (body.action === 'client-config') {
       const policy = project.policy || {};
-      const hive = policy.hiveImmunityEnabled !== false ? await getHiveRisk(networkPrefix || network.ip) : { riskScore: 0, recommendedAction: 'ALLOW' };
+      const ccHints = getNetworkHints(req);
+      const ccPrefix = trustedClientNetworkPrefix(req);
+      const hive = policy.hiveImmunityEnabled !== false ? await getHiveRisk(ccPrefix || ccHints.ip) : { riskScore: 0, recommendedAction: 'ALLOW' };
       return sendJson(res, 200, {
         ok: true,
         projectId: project.id,
@@ -344,10 +347,28 @@ async function serverEvent(body, req, res) {
   const serverKey = req.headers?.['x-arix-server-key'];
   const resolved = await resolveProjectFromApiKey(serverKey);
   if (!resolved || !['server', 'server-retiring'].includes(resolved.mapping.type) || (resolved.mapping.type === 'server-retiring' && Number(resolved.mapping.retireAt || 0) <= Date.now())) return sendJson(res, 401, { error: 'Invalid or retired server integration key.' });
-  const project = await getJson(`arix:project:${resolved.mapping.projectId}`);
+  let project = null;
+  if (body.action === 'inspect') {
+    const cached = getCachedProject(resolved.hash);
+    if (cached && cached.project) project = cached.project;
+  }
+  if (!project) {
+    project = await getJson(`arix:project:${resolved.mapping.projectId}`);
+    if (project && body.action === 'inspect') setCachedProject(resolved.hash, { project, mapping: resolved.mapping });
+  }
   if (!project) return sendJson(res, 401, { error: 'Project not found.' });
   if (resolved.mapping.type === 'server' && resolved.hash !== project.serverKeyHash) return sendJson(res, 401, { error: 'Server integration key has been rotated or revoked.' });
+  if (resolved.mapping.type === 'server-retiring') {
+    Promise.all([
+      increment(`arix:old-bundle-hits:${project.id}`, 86400 * 4),
+      setString(`arix:old-bundle-last:${project.id}`, String(Date.now()), 86400 * 4)
+    ]).catch(() => {});
+  }
   res.setHeader?.('X-Arix-Epoch', String(Math.max(0, Number(project.keyEpoch) || 0)));
+  if (body.action === 'inspect') {
+    const result = await runUnifiedCloudInspect({ body, project, hostedAdaptive });
+    return sendJson(res, 200, result);
+  }
   const action = String(body.action || 'server-event');
   const recordOutcomeLimit = Math.max(600, Math.min(100000, Number(process.env.ARIX_RECORD_OUTCOME_LIMIT_PER_MINUTE) || 10000));
   const actionLimits = { 'get-policy': 600, 'check-limit': 30000, 'check-abuse': 30000, 'check-reputation': 30000, 'record-outcome': recordOutcomeLimit, 'honeypot': 120, 'watermark-material': 5000, 'register-chameleon-id': 5000, 'server-event': 900, 'consume-clearance': 30000, 'consume-dpop': 30000, 'consume-flow': 30000, 'acquire-concurrency': 30000, 'release-concurrency': 30000, 'record-cost': 30000 };
@@ -623,7 +644,39 @@ async function handler(req, res) {
     res.statusCode = 204;
     return res.end();
   }
-  if (req.method !== 'POST') return methodNotAllowed(res, ['POST', 'OPTIONS']);
+  if (req.method === 'GET') {
+    responseCors(req, res, '*');
+    try {
+      const parsedUrl = new URL(req.url || '/api/shield', 'https://arix-shield.vercel.app');
+      if (parsedUrl.searchParams.get('action') !== 'client-config') {
+        return methodNotAllowed(res, ['POST', 'OPTIONS']);
+      }
+      const apiKey = req.headers?.['x-arix-key'] || parsedUrl.searchParams.get('key') || '';
+      if (typeof apiKey !== 'string' || !/^ARIX_LIVE_[A-Za-z0-9_-]{8,}$/.test(apiKey) || apiKey.length > 160) {
+        return sendJson(res, 401, { error: 'A valid ARIX_LIVE_ key is required.' });
+      }
+      const resolved = await resolveProjectFromApiKey(apiKey);
+      if (!resolved || !['live', 'live-retiring'].includes(resolved.mapping.type) || (resolved.mapping.type === 'live-retiring' && Number(resolved.mapping.retireAt || 0) <= Date.now())) {
+        return sendJson(res, 401, { error: 'Unknown or retired project key.' });
+      }
+      const project = await getJson(`arix:project:${resolved.mapping.projectId}`);
+      if (!project) return sendJson(res, 401, { error: 'Project is unavailable.' });
+      if (resolved.mapping.type === 'live-retiring') {
+        Promise.all([
+          increment(`arix:old-bundle-hits:${project.id}`, 86400 * 4),
+          setString(`arix:old-bundle-last:${project.id}`, String(Date.now()), 86400 * 4)
+        ]).catch(() => {});
+      }
+      const origin = req.headers?.origin;
+      if (origin && !isProjectOriginAllowed(project, origin)) {
+        return sendJson(res, 403, { error: 'Browser origin is not registered for this project.' });
+      }
+      return await browserVisit({ action: 'client-config' }, req, res, resolved.mapping, project, { findings: [], riskScore: 0 });
+    } catch (error) {
+      return sendJson(res, Number(error?.statusCode) || 503, { error: 'Client config unavailable.' });
+    }
+  }
+  if (req.method !== 'POST') return methodNotAllowed(res, ['GET', 'POST', 'OPTIONS']);
   responseCors(req, res, '*');
   try {
     // Cheap header-only rejection precedes body reads/JSON parsing. These headers are
@@ -669,7 +722,7 @@ async function handler(req, res) {
         ...(preFilter.divertTo ? { divertTo: preFilter.divertTo } : {})
       });
     }
-    if (['server-event', 'get-policy', 'check-limit', 'check-abuse', 'check-reputation', 'record-outcome', 'honeypot', 'watermark-material', 'register-chameleon-id', 'consume-clearance', 'consume-dpop', 'consume-flow', 'acquire-concurrency', 'release-concurrency', 'record-cost'].includes(body.action)) return await serverEvent(body, req, res);
+    if (['inspect', 'server-event', 'get-policy', 'check-limit', 'check-abuse', 'check-reputation', 'record-outcome', 'honeypot', 'watermark-material', 'register-chameleon-id', 'consume-clearance', 'consume-dpop', 'consume-flow', 'acquire-concurrency', 'release-concurrency', 'record-cost'].includes(body.action)) return await serverEvent(body, req, res);
 
     const apiKey = req.headers?.['x-arix-key'];
     const resolved = await resolveProjectFromApiKey(apiKey);
@@ -685,7 +738,15 @@ async function handler(req, res) {
       await recordProjectEvent(project.id, { type: 'TRAPPED_HACKER', blocked: true, reason: 'CANARY_KEY_USED', timestamp: new Date().toISOString(), ip: hints.ip, country: hints.country, asn: hints.asn, path: String(req.url).slice(0, 160), mirage: mirage.data }, { threat: true });
       return sendJson(res, 200, { ...mirage, arix: { mode: 'PHANTOM_SANDBOX', event: 'CANARY_KEY_USED' } });
     }
-    if (resolved.mapping.type !== 'live') return sendJson(res, 401, { error: 'This key type cannot be used for browser telemetry.' });
+    if (!['live', 'live-retiring'].includes(resolved.mapping.type) || (resolved.mapping.type === 'live-retiring' && Number(resolved.mapping.retireAt || 0) <= Date.now())) {
+      return sendJson(res, 401, { error: 'This key type cannot be used for browser telemetry.' });
+    }
+    if (resolved.mapping.type === 'live-retiring') {
+      Promise.all([
+        increment(`arix:old-bundle-hits:${project.id}`, 86400 * 4),
+        setString(`arix:old-bundle-last:${project.id}`, String(Date.now()), 86400 * 4)
+      ]).catch(() => {});
+    }
 
     const inspection = inspectRequest({ method: req.method, url: req.url, headers: req.headers, rawHeaders: req.rawHeaders, httpVersion: req.httpVersion, body });
     return await browserVisit(body, req, res, resolved.mapping, project, inspection);

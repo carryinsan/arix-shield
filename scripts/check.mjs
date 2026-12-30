@@ -4,6 +4,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { PASSWORD_KDF, LEGACY_PBKDF2_ITERATIONS, CLEARANCE_RSA_MIN_BITS, HIBP_LOOKUP_TIMEOUT_MS } from '../api/_lib/security-constants.js';
+import { auditJsSourceForDirectDb, tokenizeJsCode as sharedTokenizeJsCode } from './db-audit-ast.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifestPath = join(root, 'docs', 'INTEGRITY-MANIFEST.json');
@@ -42,6 +43,30 @@ function lexicalMask(source) {
     out += ch; i++;
   }
   return out;
+}
+
+function tokenizeJsCode(source) {
+  const masked = lexicalMask(source);
+  const tokens = [];
+  const re = /[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|[(){}\[\].,;:?]/g;
+  let match;
+  while ((match = re.exec(masked)) !== null) {
+    tokens.push(match[0]);
+  }
+  return tokens;
+}
+
+function auditTokenStreamForDirectDb(tokens) {
+  const hits = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === 'new' && tokens[i + 1] === 'PrismaClient' && tokens[i + 2] === '(') hits.push('PRISMA_CLIENT_AST');
+    if (t === 'new' && tokens[i + 1] === 'Pool' && tokens[i + 2] === '(') hits.push('PG_POOL_DIRECT_AST');
+    if (t === 'new' && tokens[i + 1] === 'pg' && tokens[i + 2] === '.' && tokens[i + 3] === 'Pool' && tokens[i + 4] === '(') hits.push('PG_POOL_AST');
+    if (t === 'mysql' && tokens[i + 1] === '.' && tokens[i + 2] === 'createPool' && tokens[i + 3] === '(') hits.push('MYSQL_CREATE_POOL_AST');
+    if (t === 'MongoClient' && tokens[i + 1] === '.' && tokens[i + 2] === 'connect' && tokens[i + 3] === '(') hits.push('MONGO_CLIENT_CONNECT_AST');
+  }
+  return hits;
 }
 function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function hmac(secret, value) { return createHmac('sha256', secret).update(value).digest('hex'); }
@@ -118,9 +143,21 @@ for (const file of sourceFiles) {
   const code = lexicalMask(source);
   for (const [id, pattern] of banned) if (pattern.test(code)) { failed = true; process.stderr.write(`[sast:${id}] ${relative(root, file)}\n`); }
   if (/[/\\](?:api|sdk)[/\\]/.test(file)) {
+    const tokens = tokenizeJsCode(source);
+    for (const id of auditJsSourceForDirectDb(source)) {
+      failed = true;
+      process.stderr.write(`[database-client-ast-gate:${id}] ${relative(root, file)}: unwrapped database client construction detected by token-stream AST pass; route through reviewed tenant-scope adapter.\n`);
+    }
     for (const [id, pattern] of directDatabaseClientConstructors) if (pattern.test(code)) {
       failed = true;
-      process.stderr.write(`[database-client-gate:${id}] ${relative(root, file)}: direct driver construction is not accepted; route database creation through a reviewed tenant-scope adapter. This lexical gate is a tripwire, not a full AST/data-flow proof.\n`);
+      process.stderr.write(`[database-client-gate:${id}] ${relative(root, file)}: direct driver construction is not accepted; route database creation through a reviewed tenant-scope adapter.\n`);
+    }
+    if (/[/\\]api[/\\][^/\\]+\.js$/.test(file)) {
+      const hasDefaultExport = tokens.some((tok, idx) => tok === 'export' && tokens[idx + 1] === 'default');
+      if (!hasDefaultExport) {
+        failed = true;
+        process.stderr.write(`[route-handler-ast-gate] ${relative(root, file)}: top-level API route must export a default handler.\n`);
+      }
     }
   }
 }

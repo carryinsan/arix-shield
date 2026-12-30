@@ -3,7 +3,7 @@ import { buildPhoenixContainmentUpdate, createCanaryKey } from './_lib/adaptive-
 import { createCompatibleHandler } from './_lib/vercel-handler.js';
 import { sendJson, readJson, methodNotAllowed, sameOriginRequest, normalizeOrigin } from './_lib/http.js';
 import { requireSession } from './_lib/session.js';
-import { getJson, setJson, getProjectDashboardSnapshot, recordAuditChainEvent } from './_lib/redis.js';
+import { getJson, getString, setJson, getProjectDashboardSnapshot, recordAuditChainEvent } from './_lib/redis.js';
 import { queryClickHouseSnapshot, queryTinybirdSnapshot } from './_lib/analytics.js';
 import { getThreatFeedStatus } from './_lib/reputation.js';
 import { createHmac, createHash } from 'node:crypto';
@@ -118,7 +118,7 @@ async function handler(req, res) {
   if (!['GET', 'POST'].includes(req.method)) return methodNotAllowed(res, ['GET', 'POST']);
 
   try {
-    const auth = await requireSession(req);
+    const auth = await requireSession(req, res);
     if (!auth) return sendJson(res, 401, { error: 'Sign in to view project telemetry.' });
 
     const { project, user } = auth;
@@ -195,13 +195,53 @@ async function handler(req, res) {
         auditAnchor: snapshot.auditAnchor || null,
         auditChain: snapshot.auditChain || null,
         threatFeedStatus,
-        analytics
+        analytics,
+        keyBundle: await (async () => {
+          const retiring = project.retiringBundle && Number(project.retiringBundle.graceExpiresAt || 0) > Date.now()
+            ? project.retiringBundle
+            : null;
+          const [hitsRaw, lastRaw] = retiring
+            ? await Promise.all([
+                getString(`arix:old-bundle-hits:${project.id}`).catch(() => '0'),
+                getString(`arix:old-bundle-last:${project.id}`).catch(() => null)
+              ])
+            : ['0', null];
+          return {
+            keyEpoch: Number(project.keyEpoch || 1),
+            mode: (project.policy?.mode || 'ENFORCE') === 'DRY_RUN' ? 'OBSERVE' : 'ENFORCE',
+            rotatedAt: project.bundleRotatedAt || project.serverKeyRotatedAt || null,
+            graceActive: Boolean(retiring),
+            graceExpiresAt: retiring ? retiring.graceExpiresAt : null,
+            graceSeconds: retiring ? retiring.graceSeconds : 0,
+            oldBundleHits: Number(hitsRaw || 0),
+            oldBundleLastSeen: lastRaw ? Number(lastRaw) : null
+          };
+        })()
       });
     }
 
     if (!sameOriginRequest(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
 
     const body = await readJson(req, 12_000);
+
+    if (body.action === 'toggle-mode') {
+      const requested = String(body.mode || '').toUpperCase();
+      const targetMode = (requested === 'OBSERVE' || requested === 'DRY_RUN') ? 'DRY_RUN' : 'ENFORCE';
+      const nextPolicy = { ...(project.policy || {}), mode: targetMode };
+      const committed = await commitPolicyUpdate({
+        project,
+        auth,
+        nextPolicy,
+        changedFields: ['mode'],
+        auditType: targetMode === 'ENFORCE' ? 'POLICY_SWITCHED_TO_ENFORCE' : 'POLICY_SWITCHED_TO_OBSERVE'
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        mode: targetMode === 'DRY_RUN' ? 'OBSERVE' : 'ENFORCE',
+        policy: nextPolicy,
+        auditRecorded: committed.auditRecorded
+      });
+    }
 
     if (body.action === 'verify-setup') {
       const snapshot = await getProjectDashboardSnapshot(project.id);

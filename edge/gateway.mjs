@@ -1,4 +1,6 @@
 import { createWebSocketSseGuard } from '../api/_lib/surface-guards.js';
+import { validateInboundContentEncoding } from '../api/_lib/runtime-membrane.js';
+import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature, createHttp2ResetGuard, scoreTlsUserAgentMismatch } from '../api/_lib/error-surface.js';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
@@ -64,7 +66,7 @@ function trustedClientIp(req, trustedProxyCidrs, clientIpHeader) {
   return isIP(candidate) ? candidate : null;
 }
 
-function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength) {
+function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength, tlsRiskWeight = 0) {
   const connectionTokens = new Set(String(req.headers.connection || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
   const headers = Object.create(null);
   for (const [rawName, rawValue] of Object.entries(req.headers)) {
@@ -78,6 +80,7 @@ function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength) {
   headers['content-length'] = String(bodyLength);
   headers['x-arix-client-ip'] = clientIp;
   headers['x-arix-origin-proof'] = proof;
+  if (tlsRiskWeight > 0) headers['x-arix-tls-risk'] = String(tlsRiskWeight);
   headers['connection'] = 'close';
   return headers;
 }
@@ -156,13 +159,13 @@ function readBoundedBody(req, state, maxBodyBytes, maxBufferedBytes, timeoutMs) 
   });
 }
 
-function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, privateKey, timeoutMs }) {
+function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, privateKey, timeoutMs, tlsRiskWeight = 0, scrubErrors = true }) {
   return new Promise((resolve) => {
     const requestTarget = req.url;
     const timestamp = Date.now();
     const nonce = randomBytes(16).toString('base64url');
     const proof = createOriginProof({ privateKey, timestamp, nonce, method: req.method, url: requestTarget, clientIp, body });
-    const headers = sanitizeHeaders(req, upstreamUrl, clientIp, proof, body.length);
+    const headers = sanitizeHeaders(req, upstreamUrl, clientIp, proof, body.length, tlsRiskWeight);
     const transport = upstreamUrl.protocol === 'https:' ? https : http;
     const requestOptions = {
       protocol: upstreamUrl.protocol,
@@ -195,11 +198,97 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
         if (HOP_BY_HOP.has(lower) || connectionTokens.has(lower)) continue;
         if (value !== undefined) responseHeaders[name] = value;
       }
+      stripFingerprintHeaders(responseHeaders);
       const upstreamStatus = proxyRes.statusCode || 502;
       if (upstreamStatus >= 400 && upstreamStatus < 500) responseHeaders.connection = 'close';
-      res.writeHead(upstreamStatus, responseHeaders);
-      proxyRes.pipe(res);
-      proxyRes.once('end', finish);
+      if (scrubErrors !== false && upstreamStatus >= 400) {
+        const MAX_INSPECT_BYTES = 65536;
+        const errChunks = [];
+        let errBytes = 0;
+        let streamingPassthrough = false;
+        let forcedScrubDone = false;
+
+        const sendScrubbed = (sampleText) => {
+          if (forcedScrubDone || res.headersSent || res.destroyed) return;
+          forcedScrubDone = true;
+          const scrubbed = scrubErrorResponse({
+            statusCode: upstreamStatus,
+            bodyText: sampleText,
+            contentType: responseHeaders['content-type'] || 'application/json'
+          });
+          const outBuf = Buffer.from(scrubbed.bodyText, 'utf8');
+          responseHeaders['content-length'] = String(outBuf.length);
+          delete responseHeaders['transfer-encoding'];
+          if (!String(responseHeaders['content-type'] || '').toLowerCase().includes('text/html')) {
+            responseHeaders['content-type'] = 'application/json; charset=utf-8';
+          }
+          res.writeHead(upstreamStatus, responseHeaders);
+          res.end(outBuf);
+          proxyRes.resume();
+          finish();
+        };
+
+        proxyRes.on('data', (chunk) => {
+          if (forcedScrubDone) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (streamingPassthrough) {
+            if (!res.destroyed && !res.writableEnded) res.write(buf);
+            return;
+          }
+          if (upstreamStatus >= 500) {
+            // All 5xx responses are scrubbed regardless of size; no need to buffer past cap.
+            if (errBytes < MAX_INSPECT_BYTES) {
+              errChunks.push(buf);
+              errBytes += buf.length;
+            }
+            return;
+          }
+          errChunks.push(buf);
+          errBytes += buf.length;
+          if (errBytes > MAX_INSPECT_BYTES) {
+            const prefixText = Buffer.concat(errChunks, errBytes).toString('utf8');
+            if (containsLeakSignature(prefixText)) {
+              sendScrubbed(prefixText);
+              return;
+            }
+            // Legitimate large 4xx response with no leak signatures: stream through without truncation.
+            streamingPassthrough = true;
+            if (!res.headersSent && !res.destroyed) {
+              res.writeHead(upstreamStatus, responseHeaders);
+              for (const c of errChunks) res.write(c);
+            }
+            errChunks.length = 0;
+          }
+        });
+        proxyRes.once('end', () => {
+          if (forcedScrubDone) return;
+          if (streamingPassthrough) {
+            if (!res.destroyed && !res.writableEnded) res.end();
+            return finish();
+          }
+          if (res.headersSent || res.destroyed) return finish();
+          const rawBuf = Buffer.concat(errChunks, errBytes);
+          const rawText = rawBuf.toString('utf8');
+          const scrubbed = scrubErrorResponse({
+            statusCode: upstreamStatus,
+            bodyText: rawText,
+            contentType: responseHeaders['content-type'] || 'application/json'
+          });
+          const outBuf = scrubbed.scrubbed ? Buffer.from(scrubbed.bodyText, 'utf8') : rawBuf;
+          responseHeaders['content-length'] = String(outBuf.length);
+          delete responseHeaders['transfer-encoding'];
+          if (scrubbed.scrubbed && !String(responseHeaders['content-type'] || '').toLowerCase().includes('text/html')) {
+            responseHeaders['content-type'] = 'application/json; charset=utf-8';
+          }
+          res.writeHead(upstreamStatus, responseHeaders);
+          res.end(outBuf);
+          finish();
+        });
+      } else {
+        res.writeHead(upstreamStatus, responseHeaders);
+        proxyRes.pipe(res);
+        proxyRes.once('end', finish);
+      }
       proxyRes.once('aborted', () => { if (!res.destroyed) res.destroy(); finish(); });
       proxyRes.once('error', () => { if (!res.headersSent) json(res, 502, { error: 'Upstream response failed.' }); else res.destroy(); finish(); });
     });
@@ -248,7 +337,11 @@ export function createEdgeGatewayServer({
   wsMaxMessagesPerMinute = 120,
   wsMaxMessageBytes = 65536,
   wsIdleTimeoutMs = 60_000,
-  wsAllowedOrigins = null
+  wsAllowedOrigins = null,
+  hideProductionSurface = true,
+  scrubErrors = true,
+  http2MaxResets = 50,
+  http2ResetWindowMs = 10_000
 } = {}) {
   const target = upstreamUrl instanceof URL ? upstreamUrl : new URL(String(upstreamUrl || ''));
   if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.hash || target.pathname !== '/' || target.search) throw new TypeError('EDGE_UPSTREAM_URL must be an HTTP(S) URL without credentials or a fragment.');
@@ -320,13 +413,24 @@ export function createEdgeGatewayServer({
         }
       }
       if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url)) return json(res, 400, { error: 'Invalid request target.' });
+      if (hideProductionSurface !== false && shouldHideProductionSurface(req.url)) return json(res, 404, { error: 'Not found.' });
+      if (req.headers['content-encoding']) {
+        const ceCheck = validateInboundContentEncoding(String(req.headers['content-encoding']));
+        if (!ceCheck.allowed) return json(res, 415, { error: 'Unsupported inbound Content-Encoding.' });
+      }
+      const tlsScore = scoreTlsUserAgentMismatch({
+        userAgent: req.headers['user-agent'] || '',
+        ja4: req.headers['x-vercel-ja4-digest'] || req.headers['x-ja4'] || '',
+        alpn: req.socket?.alpnProtocol || '',
+        tlsVersion: typeof req.socket?.getProtocol === 'function' ? String(req.socket.getProtocol() || '') : ''
+      });
       const resolved = new URL(req.url, target);
       if (resolved.origin !== target.origin || resolved.username || resolved.password) return json(res, 400, { error: 'Invalid request target.' });
       const clientIp = trustedClientIp(req, cidrs, clientIpHeader);
       if (!clientIp) return json(res, 400, { error: 'Trusted client address is unavailable.' });
       const body = await readBoundedBody(req, state, limits.maxBodyBytes, limits.maxBufferedBytes, limits.requestTimeoutMs);
       bodyBytes = body.length;
-      await forwardRequest({ req, res, upstreamUrl: target, upstreamTls, body, clientIp, privateKey: signingKey, timeoutMs: limits.upstreamTimeoutMs });
+      await forwardRequest({ req, res, upstreamUrl: target, upstreamTls, body, clientIp, privateKey: signingKey, timeoutMs: limits.upstreamTimeoutMs, tlsRiskWeight: tlsScore.riskWeight, scrubErrors });
     } catch (error) {
       if (error?.closeRequest && !res.headersSent) {
         res.shouldKeepAlive = false;
@@ -474,6 +578,20 @@ export function createEdgeGatewayServer({
     });
   });
 
+  const http2ResetGuard = createHttp2ResetGuard({ maxResets: http2MaxResets, windowMs: http2ResetWindowMs });
+  server.arixHttp2ResetGuard = http2ResetGuard;
+  server.on('stream', (stream) => {
+    const session = stream?.session;
+    const connId = session?.socket ? `${session.socket.remoteAddress || ''}:${session.socket.remotePort || ''}` : 'h2';
+    stream.once('close', () => {
+      if (stream.rstCode && stream.rstCode !== 0) {
+        const decision = http2ResetGuard.recordStreamReset(connId);
+        if (decision.action === 'GOAWAY' && session && !session.destroyed) {
+          try { session.goaway(8); } catch {}
+        }
+      }
+    });
+  });
   server.on('dropRequest', (_req, socket) => { if (socket.writable) socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); });
   server.on('close', () => { for (const ws of activeWsSockets) { try { ws.destroy(); } catch {} } activeWsSockets.clear(); upstreamTls.agent?.destroy(); });
   return server;

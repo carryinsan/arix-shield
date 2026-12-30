@@ -4,6 +4,7 @@ import { scanAndRedactPayload, scanAndRedactText } from '../api/_lib/dlp.js';
 import { acquireIdempotencyLock } from '../api/_lib/idempotency.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { sanitizeArixIdentity } from './identity.js';
+import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature } from '../api/_lib/error-surface.js';
 import { runWithArixContext, hasScopedDataReceipt } from './context.js';
 import { installProcessEgressFirewall } from './process-egress-firewall.js';
 
@@ -118,6 +119,8 @@ async function distributedTokenBucket({ endpoint, serverKey, scope, algorithm = 
   return { ...decision, remaining: remaining || decision.remaining, leased: grant > weight };
 }
 function sendDecision(res, status, payload) {
+  if (res) res.__arixOwnDecision = true;
+  stripFingerprintHeaders(res);
   if (typeof res.status === 'function' && typeof res.json === 'function') return res.status(status).json(payload);
   res.statusCode = status; res.setHeader?.('Content-Type', 'application/json; charset=utf-8'); res.setHeader?.('Cache-Control', 'no-store'); res.end?.(JSON.stringify(payload));
 }
@@ -291,7 +294,29 @@ export function createArixShield(options = {}) {
     const method = String(req.method || 'GET').toUpperCase();
     let url = String(req.originalUrl || req.url || '/');
     let pathname = normalizeSecurityPath(url);
+    stripFingerprintHeaders(res);
     if (!pathname) return sendDecision(res, 400, { error: 'Invalid or ambiguous request path.' });
+    if (options.hideProductionSurface !== false && shouldHideProductionSurface(pathname)) return sendDecision(res, 404, { error: 'Not found.' });
+    if (!res.__arixErrorScrubWrapped && typeof res.end === 'function' && (options.scrubErrors === true || (options.scrubErrors !== false && process.env.NODE_ENV === 'production'))) {
+      res.__arixErrorScrubWrapped = true;
+      const _origEnd = res.end.bind(res);
+      res.end = function arixScrubbedEnd(chunk, encoding, cb) {
+        if (typeof chunk === 'function') { cb = chunk; chunk = undefined; encoding = undefined; }
+        else if (typeof encoding === 'function') { cb = encoding; encoding = undefined; }
+        stripFingerprintHeaders(res);
+        const status = Number(res.statusCode || 200);
+        if (status >= 400 && chunk !== undefined && chunk !== null && !res.__arixOwnDecision) {
+          const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+          const scrubbed = scrubErrorResponse({ statusCode: status, bodyText: text, contentType: String(res.getHeader?.('content-type') || 'application/json') });
+          if (scrubbed.scrubbed) {
+            try { res.removeHeader?.('content-length'); res.removeHeader?.('Content-Length'); } catch {}
+            if (!String(res.getHeader?.('content-type') || '').toLowerCase().includes('text/html')) res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+            return _origEnd(scrubbed.bodyText, 'utf8', cb);
+          }
+        }
+        return _origEnd(chunk, encoding, cb);
+      };
+    }
     const clientIp = resolveClientIp(req, options);
     const identityValue = typeof options.getIdentity === 'function' ? await options.getIdentity(req, { ip: clientIp, method, path: pathname }) : (req.user?.id ?? req.auth?.userId ?? '');
     const identity = sanitizeArixIdentity(identityValue, clientIp) || 'anonymous';
@@ -990,3 +1015,5 @@ export function arixProtect(options = {}) {
   return arixUniversalProtection;
 }
 export { scanAndRedactPayload, scanAndRedactText, acquireIdempotencyLock };
+
+export { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature };

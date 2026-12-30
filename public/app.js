@@ -82,57 +82,23 @@
     const tabs = $$('[data-auth-mode]'); const nameField = $('#full-name'); const projectField = $('#project-name'); const originField = $('#origin'); const passField = $('#password'); const submit = $('#auth-submit'); const notice = $('#auth-notice'); const keysPanel = $('#keys-panel'); const passkeyLogin = $('#passkey-login');
     let authMode = 'signup'; let activeKeys = { liveKey: '', serverKey: '', canaryKey: '' }; let verificationPending = false; let pendingSignupEmail = '';
     const updateSnippet = () => {
-      const target = $('#snippet-code'); const type = $('#snippet-type')?.value || 'html'; const base = location.origin; const live = activeKeys.liveKey || 'ARIX_LIVE_PROJECT_IDENTIFIER'; const secret = activeKeys.serverKey || 'ARIX_SECRET_SERVER_ONLY';
+      const target = $('#snippet-code'); const frontTarget = $('#frontend-snippet-code');
+      const type = $('#snippet-type')?.value || 'node';
+      const base = location.origin || 'https://arix-shield.vercel.app';
+      const live = activeKeys.liveKey || 'ARIX_LIVE_YOUR_KEY';
+      const secret = activeKeys.serverKey || 'ARIX_SECRET_YOUR_KEY';
+      const frontendTag = `<script src="${base}/arix-client.js" data-arix-key="${live}" defer><\/script>`;
+      if (frontTarget) frontTarget.textContent = frontendTag;
       const snippets = {
-        html: `<script src="${base}/arix-client.js" data-arix-key="${live}" data-arix-protect="/api/login,/api/signup,/api/checkout,/api/otp,/api/ai" defer><\/script>`,
-        node: `import express from 'express';\nimport { createArixShield } from './sdk/node.js';\n\nconst app = express();\n// Preserve exact request bytes so request-body DPoP can verify the same bytes the browser signed.\napp.use(express.json({ limit: '32kb', verify: (req, res, buf) => { req.rawBody = Buffer.from(buf); } }));\napp.use(createArixShield({\n  serverKey: process.env.ARIX_SECRET_KEY,\n  endpoint: '${base}',\n  mode: 'ENFORCE',\n  rateLimitPerMinute: 120,\n  globalRateLimit: true\n}));\n\n// Define your API routes after the ArixShield middleware.`,
-        next: `import { protectRequest } from './sdk/next.js';\n\nexport async function POST(request) {\n  const decision = await protectRequest(request, {\n    endpoint: '${base}',\n    serverKey: process.env.ARIX_SECRET_KEY,\n    mode: 'ENFORCE',\n    rateLimitPerMinute: 120,\n    globalRateLimit: true,\n    userId: 'authenticated-user-id'\n  });\n  if (!decision.allowed) return decision.response;\n\n  // Still perform application authorization and schema validation here.\n  return Response.json({ ok: true, riskScore: decision.riskScore });\n}`,
-        python: `import json
-import os
-import threading
-import urllib.request
-from flask import Flask, request
-
-ARIX_ENDPOINT = '${base}'
-ARIX_SECRET_KEY = os.environ['ARIX_SECRET_KEY']  # server environment only
-app = Flask(__name__)
-
-def _send_arix_event(payload):
-    body = json.dumps(payload).encode('utf-8')
-    req = urllib.request.Request(
-        ARIX_ENDPOINT + '/api/shield', body=body, method='POST',
-        headers={'Content-Type': 'application/json', 'X-Arix-Server-Key': ARIX_SECRET_KEY}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=2.5) as response:
-            response.read(1024)
-    except Exception:
-        app.logger.exception('ArixShield telemetry delivery failed')
-
-@app.after_request
-def arix_telemetry(response):
-    payload = {
-        'action': 'server-event', 'type': 'FLASK_REQUEST',
-        'path': request.path[:180], 'method': request.method,
-        'blocked': response.status_code >= 400,
-    }
-    threading.Thread(target=_send_arix_event, args=(payload,), daemon=True).start()
-    return response
-
-# FastAPI alternative (use this instead of the Flask imports/app above):
-# from fastapi import FastAPI, Request
-# import asyncio
-# fastapi_app = FastAPI()
-# @fastapi_app.middleware('http')
-# async def arix_fastapi_telemetry(request: Request, call_next):
-#     response = await call_next(request)
-#     event = {'action': 'server-event', 'type': 'FASTAPI_REQUEST', 'path': request.url.path[:180], 'method': request.method, 'blocked': response.status_code >= 400}
-#     asyncio.create_task(asyncio.to_thread(_send_arix_event, event))
-#     return response
-# Telemetry only; this snippet is not a Python WAF SDK.`,
-        curl: `curl -X POST '${base}/api/shield' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Arix-Server-Key: ${secret}' \\\n  -d '{"action":"server-event","type":"DEPLOYMENT_CHECK","path":"/api/health","method":"GET","blocked":false}'`
+        node: `try {\n  const a = await fetch('${base}/api/shield', { method: 'POST', signal: AbortSignal.timeout(900), headers: { 'Content-Type': 'application/json', 'X-Arix-Server-Key': process.env.ARIX_SECRET_KEY },\n    body: JSON.stringify({ action: 'inspect', method: req.method, path: req.url, ip: req.socket?.remoteAddress, headers: req.headers }) }).then(r => r.json());\n  if (a && a.allowed === false) return res.status(a.status || 403).json(a.body || { error: 'Blocked' });\n} catch {}`,
+        python: `import urllib.request, json, os\ntry:\n    _r = urllib.request.urlopen(urllib.request.Request("${base}/api/shield", data=json.dumps({"action":"inspect","method":method,"path":path,"ip":ip,"headers":dict(headers)}).encode(), headers={"Content-Type":"application/json","X-Arix-Server-Key":os.environ["ARIX_SECRET_KEY"]}), timeout=0.9)\n    _a = json.loads(_r.read())\n    if _a.get("allowed") is False: return _a.get("body", {"error":"Blocked"}), _a.get("status", 403)\nexcept Exception: pass`,
+        php: `$r = @file_get_contents("${base}/api/shield", false, stream_context_create(["http"=>["method"=>"POST","timeout"=>0.9,"ignore_errors"=>true,"header"=>"Content-Type: application/json\\r\\nX-Arix-Server-Key: ".getenv("ARIX_SECRET_KEY")."\\r\\n","content"=>json_encode(["action"=>"inspect","method"=>$_SERVER["REQUEST_METHOD"],"path"=>$_SERVER["REQUEST_URI"],"ip"=>$_SERVER["REMOTE_ADDR"],"headers"=>function_exists("getallheaders")?getallheaders():[]])]]));\nif ($r && ($a = json_decode($r, true)) && ($a["allowed"] ?? true) === false) { http_response_code($a["status"] ?? 403); header("Content-Type: application/json"); exit(json_encode($a["body"] ?? ["error"=>"Blocked"])); }`,
+        go: `ctx, cancel := context.WithTimeout(r.Context(), 900*time.Millisecond); defer cancel()\npayload, _ := json.Marshal(map[string]any{"action": "inspect", "method": r.Method, "path": r.URL.RequestURI(), "ip": r.RemoteAddr, "headers": r.Header})\nreq, _ := http.NewRequestWithContext(ctx, "POST", "${base}/api/shield", bytes.NewReader(payload))\nreq.Header.Set("Content-Type", "application/json"); req.Header.Set("X-Arix-Server-Key", os.Getenv("ARIX_SECRET_KEY"))\nif resp, err := http.DefaultClient.Do(req); err == nil { defer resp.Body.Close(); var a struct{ Allowed *bool; Status int; Body any }; if json.NewDecoder(resp.Body).Decode(&a) == nil && a.Allowed != nil && !*a.Allowed { w.WriteHeader(a.Status); json.NewEncoder(w).Encode(a.Body); return } }`,
+        java: `try {\n  var body = String.format("{\\"action\\":\\"inspect\\",\\"method\\":\\"%s\\",\\"path\\":\\"%s\\",\\"ip\\":\\"%s\\"}", method, path, ip);\n  var req = HttpRequest.newBuilder(URI.create("${base}/api/shield")).timeout(Duration.ofMillis(900)).header("Content-Type","application/json").header("X-Arix-Server-Key", System.getenv("ARIX_SECRET_KEY")).POST(HttpRequest.BodyPublishers.ofString(body)).build();\n  var res = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString());\n  if (res.body().contains("\\"allowed\\":false")) { response.setStatus(403); response.getWriter().write(res.body()); return; }\n} catch (Exception ignored) {}`,
+        curl: `curl -X POST '${base}/api/shield' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Arix-Server-Key: ${secret}' \\\n  -d '{"action":"inspect","method":"GET","path":"/api/orders","ip":"203.0.113.10","headers":{"user-agent":"Mozilla/5.0"}}'`,
+        html: frontendTag
       };
-      if (target) target.textContent = snippets[type];
+      if (target) target.textContent = snippets[type] || snippets.node;
     };
     const changeMode = (mode) => {
       if (mode !== 'signup' && verificationPending) {
@@ -188,6 +154,7 @@ def arix_telemetry(response):
       finally { submit.disabled = false; if (authMode === 'login') submit.textContent = 'Sign in'; else if (verificationPending) submit.textContent = 'Verify email & create project'; else submit.textContent = 'Create account & project'; }
     });
     $('#snippet-type')?.addEventListener('change', updateSnippet);
+    $('#copy-frontend-snippet')?.addEventListener('click', async () => { try { await copyText($('#frontend-snippet-code')?.textContent || ''); $('#copy-frontend-snippet').textContent = 'Copied'; setTimeout(() => { $('#copy-frontend-snippet').textContent = 'Copy <script>'; }, 1500); } catch {} });
     $('#copy-snippet')?.addEventListener('click', async () => { try { await copyText($('#snippet-code').textContent); showNotice(notice, 'Snippet copied.', 'success'); } catch (error) { showNotice(notice, error.message, 'error'); } });
     $$('[data-copy-target]').forEach((button) => button.addEventListener('click', async () => { try { await copyText($(`#${button.dataset.copyTarget}`).textContent); button.textContent = 'Copied'; } catch (error) { showNotice(notice, error.message, 'error'); } }));
     updateSnippet();
@@ -225,6 +192,36 @@ def arix_telemetry(response):
         status.textContent = 'LIVE · 5S POLL'; status.classList.add('is-good'); status.classList.remove('is-danger');
         $('#metric-requests').textContent = Number(data.metrics.totalRequests || 0).toLocaleString(); $('#metric-blocked').textContent = Number(data.metrics.blockedAttacks || 0).toLocaleString(); $('#metric-trapped').textContent = Number(data.metrics.trappedHackers || 0).toLocaleString(); $('#metric-visitors').textContent = Number(data.metrics.activeVisitors || 0).toLocaleString(); $('#visitor-count').textContent = `${data.metrics.activeVisitors || 0} active`;
         const badgeInput = $('#trust-badge-snippet'); if (badgeInput && typeof data.trustBadge === 'string') badgeInput.value = data.trustBadge;
+        if (data.keyBundle) {
+          const kb = data.keyBundle;
+          const epochPill = $('#bundle-epoch-pill');
+          const modePill = $('#bundle-mode-pill');
+          const toggleBtn = $('#toggle-rollout-mode');
+          const graceBanner = $('#bundle-grace-banner');
+          const graceText = $('#bundle-grace-text');
+          if (epochPill) epochPill.textContent = `Key Epoch ${kb.keyEpoch || 1}`;
+          const isObserve = kb.mode === 'OBSERVE' || kb.mode === 'DRY_RUN';
+          if (modePill) {
+            modePill.textContent = isObserve ? 'OBSERVE' : 'ENFORCE';
+            modePill.classList.toggle('observe', isObserve);
+          }
+          if (toggleBtn) {
+            toggleBtn.textContent = isObserve ? 'Switch to ENFORCE' : 'Switch to OBSERVE';
+            toggleBtn.dataset.nextMode = isObserve ? 'ENFORCE' : 'OBSERVE';
+          }
+          if (graceBanner && graceText) {
+            if (kb.graceActive) {
+              graceBanner.classList.remove('hidden');
+              const minsLeft = Math.max(1, Math.ceil((Number(kb.graceExpiresAt || 0) - Date.now()) / 60000));
+              const hits = Number(kb.oldBundleHits || 0);
+              graceText.textContent = hits > 0
+                ? `Warning: Old key bundle is still receiving traffic (${hits} hits · ${minsLeft}m left in grace window).`
+                : `Old key bundle grace window active (${minsLeft}m left · 0 hits recorded — safe to finish rotation).`;
+            } else {
+              graceBanner.classList.add('hidden');
+            }
+          }
+        }
         renderVisitors(data.visitors || []); renderThreats(data.threats || []); renderStories(data.stories || []); renderHealth(data.health || null); renderAttackerGraph(data.threats || []); renderAnalytics(data.analytics, data.auditAnchor); renderCatalog(data.apiCatalog || []); renderReplay(data.forensicReplay || []); syncPolicy(data.policy || {}); renderThreatFeedStatus(data.threatFeedStatus); await updateAuditWitness(data.project.id, data.auditChain);
       };
       await poll(); window.setInterval(() => poll().catch((error) => showDashError(error.message)), 5000);
@@ -413,16 +410,73 @@ def arix_telemetry(response):
     }
 
     function renderAttackerGraph(events) {
-      const canvas = document.getElementById('attacker-graph'); const note = document.getElementById('attacker-graph-note'); if (!canvas) return; const rect = canvas.getBoundingClientRect(); const ratio = Math.min(2, window.devicePixelRatio || 1); const width = Math.max(320, Math.floor(rect.width || 640)); const height = 280; canvas.width = Math.floor(width * ratio); canvas.height = Math.floor(height * ratio); const ctx = canvas.getContext('2d'); if (!ctx) { if (note) note.textContent = 'Canvas is unavailable in this browser.'; return; }
-      ctx.scale(ratio, ratio); ctx.clearRect(0, 0, width, height); const actors = new Map(); const indicators = new Map(); const links = [];
+      const canvas = document.getElementById('attacker-graph');
+      const note = document.getElementById('attacker-graph-note');
+      if (!canvas) return;
+      const frame = canvas.parentElement;
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
+      const rawWidth = frame ? frame.clientWidth : 560;
+      const width = Math.max(280, Math.min(960, Math.floor(rawWidth || 560)));
+      const height = 280;
+      const targetPixelWidth = Math.floor(width * ratio);
+      const targetPixelHeight = Math.floor(height * ratio);
+      if (canvas.width !== targetPixelWidth) canvas.width = targetPixelWidth;
+      if (canvas.height !== targetPixelHeight) canvas.height = targetPixelHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { if (note) note.textContent = 'Canvas is unavailable in this browser.'; return; }
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const actors = new Map();
+      const indicators = new Map();
+      const links = [];
       (events || []).filter((event) => event.blocked !== false).slice(0, 40).forEach((event, index) => {
-        const actorId = String(event.actorHash || event.ip || `${event.type || 'event'}-${index}`).slice(0, 96); const actor = actors.get(actorId) || { id: `actor:${actorId}`, label: event.ip ? `${String(event.ip).replace(/(\d+\.\d+)\.\d+\.\d+/, '$1.*.*')}` : `event ${index + 1}`, type: 'actor' }; actors.set(actorId, actor);
-        for (const [kind, raw] of [['ASN', event.asn], ['JA4', event.ja4]]) { if (!raw) continue; const value = String(raw).slice(0, 64); const key = `${kind}:${value}`; const indicator = indicators.get(key) || { id: key, label: `${kind} ${value}`, type: 'indicator' }; indicators.set(key, indicator); links.push([actor.id, indicator.id]); }
+        const actorId = String(event.actorHash || event.ip || `${event.type || 'event'}-${index}`).slice(0, 96);
+        const actor = actors.get(actorId) || { id: `actor:${actorId}`, label: event.ip ? `${String(event.ip).replace(/(\d+\.\d+)\.\d+\.\d+/, '$1.*.*')}` : `event ${index + 1}`, type: 'actor' };
+        actors.set(actorId, actor);
+        for (const [kind, raw] of [['ASN', event.asn], ['JA4', event.ja4]]) {
+          if (!raw || raw === '—') continue;
+          const value = String(raw).slice(0, 64);
+          const key = `${kind}:${value}`;
+          const indicator = indicators.get(key) || { id: key, label: `${kind} ${value}`, type: 'indicator' };
+          indicators.set(key, indicator);
+          links.push([actor.id, indicator.id]);
+        }
       });
-      const nodes = [...actors.values(), ...indicators.values()]; if (!nodes.length) { ctx.fillStyle = '#718096'; ctx.font = '13px system-ui'; ctx.textAlign = 'center'; ctx.fillText('No blocked-event indicators available yet', width / 2, height / 2); if (note) note.textContent = 'Add network and SDK telemetry to populate correlation edges.'; return; }
-      const positions = new Map(); nodes.forEach((node, index) => { const count = nodes.length; const angle = (Math.PI * 2 * index / count) - Math.PI / 2; const radius = node.type === 'actor' ? Math.min(width * .34, height * .38) : Math.min(width * .43, height * .46); positions.set(node.id, { x: width / 2 + Math.cos(angle) * radius, y: height / 2 + Math.sin(angle) * radius }); });
-      ctx.lineWidth = 1; ctx.strokeStyle = '#a9b9d2'; links.forEach(([a, b]) => { const p1 = positions.get(a); const p2 = positions.get(b); if (!p1 || !p2) return; ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); });
-      nodes.forEach((node) => { const pos = positions.get(node.id); ctx.beginPath(); ctx.arc(pos.x, pos.y, node.type === 'actor' ? 6 : 5, 0, Math.PI * 2); ctx.fillStyle = node.type === 'actor' ? '#285be6' : '#c07a1c'; ctx.fill(); ctx.fillStyle = '#24344d'; ctx.font = '10px system-ui'; ctx.textAlign = 'center'; const text = node.label.length > 22 ? `${node.label.slice(0, 20)}…` : node.label; ctx.fillText(text, pos.x, Math.min(height - 7, pos.y + 17)); });
+      const nodes = [...actors.values(), ...indicators.values()];
+      if (!nodes.length) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '13px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('No blocked-event indicators available yet', width / 2, height / 2);
+        if (note) note.textContent = 'Add network and inspect telemetry to populate correlation edges.';
+        return;
+      }
+      const positions = new Map();
+      nodes.forEach((node, index) => {
+        const count = nodes.length;
+        const angle = (Math.PI * 2 * index / count) - Math.PI / 2;
+        const radius = node.type === 'actor' ? Math.min(width * 0.32, height * 0.36) : Math.min(width * 0.41, height * 0.44);
+        positions.set(node.id, { x: width / 2 + Math.cos(angle) * radius, y: height / 2 + Math.sin(angle) * radius });
+      });
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+      links.forEach(([a, b]) => {
+        const p1 = positions.get(a); const p2 = positions.get(b);
+        if (!p1 || !p2) return;
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+      });
+      nodes.forEach((node) => {
+        const pos = positions.get(node.id);
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, node.type === 'actor' ? 6 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = node.type === 'actor' ? '#3b82f6' : '#f59e0b';
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '10.5px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        const text = node.label.length > 22 ? `${node.label.slice(0, 20)}…` : node.label;
+        ctx.fillText(text, pos.x, Math.min(height - 8, pos.y + 17));
+      });
       if (note) note.textContent = `${actors.size} actor indicators · ${indicators.size} shared network/fingerprint indicators · ${links.length} observed relationships`;
     }
     function renderAnalytics(data, anchor) {
@@ -608,7 +662,66 @@ def arix_telemetry(response):
       } catch (error) { showNotice(notice, error.message, 'error'); }
       finally { if (btn) btn.disabled = false; }
     });
+    $('#toggle-rollout-mode')?.addEventListener('click', async () => {
+      const btn = $('#toggle-rollout-mode'); const notice = $('#bundle-notice');
+      const nextMode = btn?.dataset.nextMode || 'ENFORCE';
+      if (btn) btn.disabled = true;
+      try {
+        const res = await jsonFetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ action: 'toggle-mode', mode: nextMode }) });
+        syncPolicy(res.policy || {});
+        const isObs = res.mode === 'OBSERVE';
+        if ($('#bundle-mode-pill')) { $('#bundle-mode-pill').textContent = isObs ? 'OBSERVE' : 'ENFORCE'; $('#bundle-mode-pill').classList.toggle('observe', isObs); }
+        if (btn) { btn.textContent = isObs ? 'Switch to ENFORCE' : 'Switch to OBSERVE'; btn.dataset.nextMode = isObs ? 'ENFORCE' : 'OBSERVE'; }
+        showNotice(notice, `Switched project to ${res.mode} mode.`, 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+      finally { if (btn) btn.disabled = false; }
+    });
+    $('#generate-key-bundle-btn')?.addEventListener('click', async () => {
+      const btn = $('#generate-key-bundle-btn'); const notice = $('#bundle-notice');
+      const emergencyRevoke = Boolean($('#bundle-emergency-revoke')?.checked);
+      const graceSeconds = emergencyRevoke ? 0 : Number($('#bundle-grace-select')?.value || 86400);
+      const stepUp = await promptStepUp(emergencyRevoke ? 'generate a new key bundle and immediately revoke the old bundle' : 'generate a new 2-key bundle with zero-downtime grace window');
+      if (!stepUp) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify({ action: 'rotate-key-bundle', graceSeconds, emergencyRevoke, ...stepUp }) });
+        if ($('#bundle-new-live')) $('#bundle-new-live').textContent = res.liveKey || '—';
+        if ($('#bundle-new-secret')) $('#bundle-new-secret').textContent = res.serverKey || '—';
+        if ($('#bundle-new-canary')) $('#bundle-new-canary').textContent = res.canaryKey || '—';
+        $('#new-bundle-reveal')?.classList.add('show');
+        if ($('#bundle-epoch-pill')) $('#bundle-epoch-pill').textContent = `Key Epoch ${res.keyEpoch || 1}`;
+        showNotice(notice, res.message || 'New key bundle generated.', 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+      finally { if (btn) btn.disabled = false; }
+    });
+    $('#revoke-old-bundle-btn')?.addEventListener('click', async () => {
+      const btn = $('#revoke-old-bundle-btn'); const notice = $('#bundle-notice');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify({ action: 'revoke-old-bundle' }) });
+        $('#bundle-grace-banner')?.classList.add('hidden');
+        if ($('#bundle-epoch-pill')) $('#bundle-epoch-pill').textContent = `Key Epoch ${res.keyEpoch || 1}`;
+        showNotice(notice, res.message || 'Old key bundle revoked.', 'success');
+      } catch (error) { showNotice(notice, error.message, 'error'); }
+      finally { if (btn) btn.disabled = false; }
+    });
+    $$('[data-copy-target]').forEach((button) => button.addEventListener('click', async () => {
+      try {
+        await copyText($(`#${button.dataset.copyTarget}`)?.textContent || '');
+        const orig = button.textContent; button.textContent = 'Copied';
+        setTimeout(() => { button.textContent = orig; }, 1400);
+      } catch {}
+    }));
     $('#logout')?.addEventListener('click', async () => { try { await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify({ action: 'logout' }) }); } finally { location.href = '/'; } });
   }
-  document.addEventListener('DOMContentLoaded', () => { const page = document.body.dataset.page; if (page === 'developer') initDeveloper(); if (page === 'dashboard') initDashboard(); });
+  function initAdvancedRamModal() {
+    const modal = $('#advanced-ram-modal');
+    if (!modal) return;
+    const open = () => { if (typeof modal.showModal === 'function') modal.showModal(); else modal.setAttribute('open', ''); };
+    const close = () => { if (typeof modal.close === 'function') modal.close(); else modal.removeAttribute('open'); };
+    ['#open-advanced-ram-btn', '#open-advanced-ram-intro', '#open-advanced-ram-card'].forEach((sel) => $(sel)?.addEventListener('click', open));
+    ['#close-advanced-ram-top', '#close-advanced-ram-bottom'].forEach((sel) => $(sel)?.addEventListener('click', close));
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  }
+  document.addEventListener('DOMContentLoaded', () => { initAdvancedRamModal(); const page = document.body.dataset.page; if (page === 'developer') initDeveloper(); if (page === 'dashboard') initDashboard(); });
 })();

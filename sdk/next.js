@@ -4,6 +4,7 @@ import { rewriteCapabilityRequest } from '../api/_lib/crypto-trap.js';
 import { validateClearanceRequest, routeRequiresClearance, quotaDimensions, makeOutageChallenge, verifyOutageProof, validateWorkflowRequest } from './security-runtime.js';
 import { randomUUID } from 'node:crypto';
 import { sanitizeArixIdentity } from './identity.js';
+import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, FINGERPRINT_HEADERS_TO_STRIP } from '../api/_lib/error-surface.js';
 import { runWithArixContext, hasScopedDataReceipt } from './context.js';
 import { validateOpenApiRequest } from '../api/_lib/schema.js';
 import { verifySignedToken, verifyRequestDpopProof, sha256Hex, createSignedToken } from '../api/_lib/crypto-trap.js';
@@ -143,6 +144,7 @@ export async function protectRequest(request, options = {}) {
   try { parsedUrl = new URL(originalUrl); } catch { return failure(400, 'Invalid request URL.'); }
   let pathname = normalizeSecurityPath(parsedUrl.pathname);
   if (!pathname) return failure(400, 'Invalid or ambiguous request path.');
+  if (options.hideProductionSurface !== false && shouldHideProductionSurface(pathname)) return failure(404, 'Not found.');
   let body = null; let requestText = ''; let rawBodyBytes = new Uint8Array();
   const maxBodyBytes = Math.max(1024, Math.min(262144, Number(options.maxBodyBytes) || 32768));
   if (!['GET', 'HEAD'].includes(method)) {
@@ -517,10 +519,28 @@ export function withArixShield(handler, options = {}) {
     }
     if (response instanceof Response) {
       const headers = new Headers(response.headers);
+      for (const fpHeader of FINGERPRINT_HEADERS_TO_STRIP) headers.delete(fpHeader);
       headers.set('X-RateLimit-Limit', String(decision.quotaLimit || 0));
       headers.set('X-RateLimit-Remaining', String(Math.max(0, Number(decision.remaining) || 0)));
       headers.set('X-Arix-Trust-Multiplier', String(decision.trustMultiplier || 1));
-      response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      const shouldScrub = response.status >= 400 && (options.scrubErrors === true || (options.scrubErrors !== false && process.env.NODE_ENV === 'production'));
+      if (shouldScrub) {
+        try {
+          const text = await response.clone().text();
+          const scrubbed = scrubErrorResponse({ statusCode: response.status, bodyText: text, contentType: headers.get('content-type') || 'application/json' });
+          if (scrubbed.scrubbed) {
+            headers.delete('content-length');
+            if (!String(headers.get('content-type') || '').toLowerCase().includes('text/html')) headers.set('content-type', 'application/json; charset=utf-8');
+            response = new Response(scrubbed.bodyText, { status: response.status, statusText: response.statusText, headers });
+          } else {
+            response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+          }
+        } catch {
+          response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+        }
+      } else {
+        response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      }
     }
     if (!(response instanceof Response) && decision.concurrencyLease) await releaseConcurrencyLease(decision, options);
     return attachConcurrencyRelease(response, decision, options);
@@ -545,3 +565,5 @@ export async function watermarkResponseData(payload, context = {}, options = {})
 export function redactResponseData(payload) { try { const serialized = JSON.stringify(payload); const redacted = redactSensitiveText(serialized); return redacted.detected.length ? JSON.parse(redacted.text) : payload; } catch { return payload; } }
 export { redactSensitiveText, validatePayloadSchema, scopeQuery, arixSafeFetch };
 export { compileOpenApiRequestSchema } from '../api/_lib/schema.js';
+
+export { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse };

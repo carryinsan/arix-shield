@@ -82,3 +82,19 @@ export function verifyCompiledSecurityConfig(compiled, signingKey) {
   const actual = Buffer.from(compiled.signature, 'hex');
   return actual.length === expected.length && timingSafeEqual(actual, expected) && createHash('sha256').update(payload).digest('hex') === compiled.digest;
 }
+
+import { setString as redisSetString } from './redis.js';
+
+/**
+ * Atomic Redis-backed single-use store adapter for verifyDualApprovalProposal().
+ */
+export function createRedisDualApprovalStore({ prefix = 'arix:dual-approval' } = {}) {
+  return Object.freeze({
+    async consumeProposal(proposalId, expiresAt) {
+      if (!proposalId) return false;
+      const ttlSec = Math.max(30, Math.min(3600, Math.ceil(((Number(expiresAt) || (Date.now() + 300_000)) - Date.now()) / 1000)));
+      const res = await redisSetString(`${prefix}:${String(proposalId).slice(0, 128)}`, '1', ttlSec, true);
+      return res === 'OK';
+    }
+  });
+}
