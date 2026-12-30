@@ -62,38 +62,7 @@ async function verifyAndConsumeTotp(ownerId, secret, code) {
   return result === 'OK';
 }
 
-const SIGNUP_VERIFICATION_TTL_SECONDS = 600;
-const SIGNUP_VERIFICATION_ATTEMPTS = 5;
-
-function emailVerificationRequired() {
-  return process.env.NODE_ENV === 'production' || process.env.ARIX_REQUIRE_EMAIL_VERIFICATION === 'true';
-}
-
-function signupEmailConfig() {
-  const apiKey = process.env.ARIX_RESEND_API_KEY;
-  const from = process.env.ARIX_EMAIL_FROM;
-  if (typeof apiKey !== 'string' || apiKey.length < 12 || apiKey.length > 512 || /[\r\n\u0000]/.test(apiKey)
-    || typeof from !== 'string' || from.length < 5 || from.length > 254 || /[\r\n\u0000]/.test(from)) return null;
-  return { apiKey, from };
-}
-
-async function deliverSignupVerificationEmail({ email, name, code }) {
-  const config = signupEmailConfig();
-  if (!config) throw Object.assign(new Error('New account registration is temporarily unavailable. Configure ARIX_RESEND_API_KEY and ARIX_EMAIL_FROM to enable email ownership verification.'), { statusCode: 503 });
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-    headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      from: config.from,
-      to: [email],
-      subject: 'Verify your ArixShield account',
-      text: `Hello ${name},\n\nYour ArixShield verification code is ${code}. It expires in 10 minutes and can be used once.\n\nIf you did not request this account, you can ignore this message.`
-    })
-  });
-  if (!response.ok) throw Object.assign(new Error(`Email verification delivery failed (${response.status}).`), { statusCode: 503 });
-}
+// Direct email + password registration (no external email provider or OTP required).
 
 function signupResponse(ownerId, projectId, name, email, projectName, origin, keys) {
   return {
@@ -188,80 +157,22 @@ async function persistNewAccount(registration, req, res, { reservation = null, p
   }
 }
 
-async function beginEmailVerifiedSignup({ email, emailHash, name, projectName, origin, passwordRecord }, req, res) {
-  if (!signupEmailConfig()) return sendJson(res, 503, { error: 'New account registration is temporarily unavailable. Email ownership verification is required; configure ARIX_RESEND_API_KEY and ARIX_EMAIL_FROM.' });
-  const registrationId = randomToken(24);
-  const reservation = `pending:${registrationId}`;
-  const emailIndex = `arix:user-email:${emailHash}`;
-  if (await setString(emailIndex, reservation, SIGNUP_VERIFICATION_TTL_SECONDS, true) !== 'OK') return sendJson(res, 409, { error: 'An account with this email already exists or is being registered. Sign in or try again later.' });
-  const pendingKey = `arix:signup:pending:${registrationId}`;
-  try {
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const mac = Buffer.from(await hmacSha256(getMasterSecret(), `arix-signup-otp-v1:${registrationId}:${emailHash}:${code}`)).toString('hex');
-    const pending = {
-      schema: 1, registrationId, email, emailHash, name, projectName, origin,
-      ownerId: `usr_${randomToken(12)}`, projectId: `prj_${randomToken(9)}`,
-      passwordRecord, codeMac: mac, createdAt: Date.now(),
-      expiresAt: Date.now() + SIGNUP_VERIFICATION_TTL_SECONDS * 1000
-    };
-    if (await setJson(pendingKey, pending, SIGNUP_VERIFICATION_TTL_SECONDS, true) !== 'OK') throw new Error('Could not create the temporary registration record.');
-    await deliverSignupVerificationEmail({ email, name, code });
-    return sendJson(res, 202, { ok: true, verificationRequired: true, email, expiresInSeconds: SIGNUP_VERIFICATION_TTL_SECONDS, message: 'A one-time verification code has been sent to your email. Verify ownership to create your account and receive project credentials.' });
-  } catch (error) {
-    await Promise.allSettled([deleteKeys(pendingKey), compareAndDeleteString(emailIndex, reservation)]);
-    throw error;
-  }
-}
-
-async function verifySignupEmail(body, req, res) {
-  const email = String(body.email ?? '').trim().toLowerCase();
-  const code = String(body.code ?? '').trim();
-  if (!EMAIL_RE.test(email) || email.length > 254 || !/^\d{6}$/.test(code)) return sendJson(res, 400, { error: 'The verification code is invalid or expired.' });
-  const emailHash = await sha256Hex(email);
-  const emailIndex = `arix:user-email:${emailHash}`;
-  const reservation = await getString(emailIndex);
-  if (typeof reservation !== 'string' || !reservation.startsWith('pending:')) return sendJson(res, 400, { error: 'The verification code is invalid or expired.' });
-  const registrationId = reservation.slice('pending:'.length);
-  if (!/^[A-Za-z0-9_-]{24,64}$/.test(registrationId)) return sendJson(res, 400, { error: 'The verification code is invalid or expired.' });
-  const pendingKey = `arix:signup:pending:${registrationId}`;
-  const pending = await getJson(pendingKey);
-  if (!pending || pending.schema !== 1 || pending.registrationId !== registrationId || pending.emailHash !== emailHash || pending.expiresAt < Date.now()) {
-    return sendJson(res, 410, { error: 'The verification code expired. Start registration again.' });
-  }
-  const attempts = await incrementWithExpiry(`arix:signup:attempts:${registrationId}`, SIGNUP_VERIFICATION_TTL_SECONDS);
-  if (attempts > SIGNUP_VERIFICATION_ATTEMPTS) {
-    await Promise.allSettled([deleteKeys(pendingKey), compareAndDeleteString(emailIndex, reservation)]);
-    return sendJson(res, 429, { error: 'Too many incorrect verification attempts. Start registration again.' });
-  }
-  const suppliedMac = Buffer.from(await hmacSha256(getMasterSecret(), `arix-signup-otp-v1:${registrationId}:${emailHash}:${code}`));
-  const expectedMac = Buffer.from(String(pending.codeMac || ''), 'hex');
-  if (expectedMac.length !== 32 || !constantTimeEqual(suppliedMac, expectedMac)) return sendJson(res, 400, { error: 'The verification code is invalid or expired.' });
-
-  const lockKey = `arix:signup:verify-lock:${registrationId}`;
-  if (await setString(lockKey, randomToken(16), 30, true) !== 'OK') return sendJson(res, 409, { error: 'Verification is already being completed. Retry shortly.' });
-  try {
-    const currentPending = await getJson(pendingKey);
-    if (!currentPending || currentPending.codeMac !== pending.codeMac || await getString(emailIndex) !== reservation) return sendJson(res, 410, { error: 'The verification code expired. Start registration again.' });
-    return await persistNewAccount(pending, req, res, { reservation, pendingRegistrationId: registrationId });
-  } finally {
-    await deleteKeys(lockKey).catch(() => {});
-  }
-}
-
 async function provisionAccount(body, req, res) {
   const email = String(body.email ?? '').trim().toLowerCase();
   const password = String(body.password ?? '');
-  const name = String(body.name ?? '').trim();
-  const projectName = String(body.projectName ?? 'My Project').trim();
-  const origin = normalizeOrigin(body.origin);
   if (!EMAIL_RE.test(email) || email.length > 254) return sendJson(res, 400, { error: 'Enter a valid email address.' });
-  if (!validName(name) || !validName(projectName) || !origin) return sendJson(res, 400, { error: 'Provide your name, a project name and an HTTPS site origin (localhost is allowed for development).' });
+  const rawName = String(body.name ?? '').trim();
+  const derivedName = email.split('@')[0].replace(/[^a-zA-Z0-9 ._-]/g, '').slice(0, 40);
+  const name = rawName || (derivedName.length >= 2 ? derivedName : 'Account Owner');
+  const projectName = String(body.projectName ?? '').trim() || 'My Project';
+  const rawOrigin = String(body.origin ?? '').trim();
+  const origin = rawOrigin ? normalizeOrigin(rawOrigin) : 'https://app.example.com';
+  if (!validName(name) || !validName(projectName) || !origin) return sendJson(res, 400, { error: 'Provide a valid name, project name, and HTTPS site origin (localhost is allowed for development).' });
   const passwordCheck = await validatePasswordPolicy(password, { email, projectName });
   if (!passwordCheck.valid) return sendJson(res, 400, { error: passwordCheck.message, code: passwordCheck.code });
   const emailHash = await sha256Hex(email);
   const passwordRecord = await derivePassword(password);
   const registration = { email, emailHash, name, projectName, origin, passwordRecord };
-  if (emailVerificationRequired()) return beginEmailVerifiedSignup(registration, req, res);
   return persistNewAccount(registration, req, res);
 }
 
@@ -772,12 +683,12 @@ async function handler(req, res) {
   try {
     const body = await readJson(req, 12000);
     const action = String(body.action || 'unknown').slice(0, 48);
-    const publicCredentialActions = new Set(['signup', 'verify-email', 'login', 'passkey-login-options', 'passkey-login', 'recover-mfa']);
+    const publicCredentialActions = new Set(['signup', 'login', 'passkey-login-options', 'passkey-login', 'recover-mfa']);
     const session = publicCredentialActions.has(action) ? null : await getSession(req);
     let limitKey;
     let limitCount;
     let limitWindowMs;
-    if (action === 'login' || action === 'signup' || action === 'verify-email' || action === 'recover-mfa') {
+    if (action === 'login' || action === 'signup' || action === 'recover-mfa') {
       // Signup/recovery remain tightly account-scoped. Login uses a broad account
       // ceiling plus the subnet envelope and one-use PoW after failed attempts;
       // a low per-email request ceiling would let an unauthenticated attacker
@@ -785,8 +696,8 @@ async function handler(req, res) {
       const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
       const emailScope = EMAIL_RE.test(email) ? await sha256Hex(email) : await sha256Hex(`invalid:${clientRateKey(req)}`);
       limitKey = `${action}:email:${emailScope}`;
-      limitCount = action === 'login' ? 12000 : action === 'verify-email' ? 10 : 5;
-      limitWindowMs = action === 'login' ? 15 * 60 * 1000 : action === 'verify-email' ? 10 * 60 * 1000 : 60 * 60 * 1000;
+      limitCount = action === 'login' ? 12000 : 5;
+      limitWindowMs = action === 'login' ? 15 * 60 * 1000 : 60 * 60 * 1000;
     } else if (session?.ownerId) {
       limitKey = `account:${session.ownerId}:${action}`;
       limitCount = 120;
@@ -799,7 +710,7 @@ async function handler(req, res) {
       limitWindowMs = 60000;
     }
     const limitDimensions = [{ key: `arix:auth:limit:${await sha256Hex(limitKey)}`, limit: limitCount, windowMs: limitWindowMs }];
-    if (action === 'signup' || action === 'verify-email') {
+    if (action === 'signup') {
       const trustedIp = trustedClientIp(req);
       const networkPrefix = trustedClientNetworkPrefix(req);
       if (trustedIp) limitDimensions.push({
@@ -821,7 +732,6 @@ async function handler(req, res) {
     const limit = await rateLimitMulti({ dimensions: limitDimensions });
     if (!limit.allowed) return sendJson(res, 429, { error: 'Too many account requests for this account or endpoint. Try again shortly.' }, { 'Retry-After': String(Math.ceil(limit.retryAfterMs / 1000)) });
     if (body.action === 'signup') return await provisionAccount(body, req, res);
-    if (body.action === 'verify-email') return await verifySignupEmail(body, req, res);
     if (body.action === 'login') return await loginAccount(body, req, res);
     if (body.action === 'recover-mfa') return await recoverMfaAccount(body, req, res);
     if (body.action === 'change-password') return await changePassword(body, req, res, session);

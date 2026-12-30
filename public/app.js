@@ -80,7 +80,7 @@
   async function initDeveloper() {
     const form = $('#auth-form'); if (!form) return;
     const tabs = $$('[data-auth-mode]'); const nameField = $('#full-name'); const projectField = $('#project-name'); const originField = $('#origin'); const passField = $('#password'); const submit = $('#auth-submit'); const notice = $('#auth-notice'); const keysPanel = $('#keys-panel'); const passkeyLogin = $('#passkey-login');
-    let authMode = 'signup'; let activeKeys = { liveKey: '', serverKey: '', canaryKey: '' }; let verificationPending = false; let pendingSignupEmail = '';
+    let authMode = 'signup'; let activeKeys = { liveKey: '', serverKey: '', canaryKey: '' };
     const updateSnippet = () => {
       const target = $('#snippet-code'); const frontTarget = $('#frontend-snippet-code');
       const type = $('#snippet-type')?.value || 'node';
@@ -101,14 +101,8 @@
       if (target) target.textContent = snippets[type] || snippets.node;
     };
     const changeMode = (mode) => {
-      if (mode !== 'signup' && verificationPending) {
-        verificationPending = false; pendingSignupEmail = '';
-        $('.signup-verify-field')?.classList.add('hidden');
-        $('#email-verification-code').required = false; $('#email-verification-code').value = '';
-        [nameField, projectField, originField].forEach((field) => { if (field) field.disabled = false; });
-      }
       authMode = mode; tabs.forEach((tab) => tab.classList.toggle('active', tab.dataset.authMode === mode)); $$('.signup-field').forEach((element) => element.classList.toggle('hidden', mode !== 'signup')); $$('.login-field').forEach((element) => element.classList.toggle('hidden', mode !== 'login'));
-      [nameField, projectField, originField].forEach((field) => { if (field) field.required = mode === 'signup'; }); if (passField) passField.autocomplete = mode === 'signup' ? 'new-password' : 'current-password'; submit.textContent = mode === 'signup' ? 'Create account & project' : 'Sign in'; hideNotice(notice);
+      if (passField) passField.autocomplete = mode === 'signup' ? 'new-password' : 'current-password'; submit.textContent = mode === 'signup' ? 'Create account & project' : 'Sign in'; hideNotice(notice);
     };
     tabs.forEach((tab) => tab.addEventListener('click', () => changeMode(tab.dataset.authMode)));
     try { const session = await jsonFetch('/api/auth'); if (session.authenticated) { location.replace('/dashboard'); return; } } catch { /* Keep the form available; submit shows the service error. */ }
@@ -126,7 +120,7 @@
       finally { passkeyLogin.disabled = false; }
     });
     form.addEventListener('submit', async (event) => {
-      event.preventDefault(); hideNotice(notice); submit.disabled = true; submit.textContent = verificationPending ? 'Verifying email…' : authMode === 'signup' ? 'Creating secure project…' : 'Signing in…'; const data = verificationPending ? { action: 'verify-email', email: pendingSignupEmail, code: String($('#email-verification-code')?.value || '').trim() } : Object.fromEntries(new FormData(form).entries()); if (!verificationPending) data.action = authMode;
+      event.preventDefault(); hideNotice(notice); submit.disabled = true; submit.textContent = authMode === 'signup' ? 'Creating secure project…' : 'Signing in…'; const data = Object.fromEntries(new FormData(form).entries()); data.action = authMode;
       try {
         let result;
         try { result = await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify(data) }); }
@@ -139,19 +133,9 @@
           result = await jsonFetch('/api/auth', { method: 'POST', body: JSON.stringify(data) });
         }
         if (authMode === 'login') { showNotice(notice, `Welcome back, ${result.user.name}. Opening your dashboard…`, 'success'); location.href = '/dashboard'; return; }
-        if (!verificationPending && result.verificationRequired === true) {
-          verificationPending = true; pendingSignupEmail = String(result.email || data.email || '').trim().toLowerCase();
-          $$('.signup-field').forEach((element) => element.classList.add('hidden'));
-          [nameField, projectField, originField, passField].forEach((field) => { if (field) { field.disabled = true; field.required = false; } });
-          $('.signup-verify-field')?.classList.remove('hidden'); $('#email-verification-code').required = true; $('#email-verification-code').disabled = false; $('#email-verification-code').focus();
-          submit.textContent = 'Verify email & create project';
-          showNotice(notice, `A verification code was sent to ${pendingSignupEmail}. Enter it to create your account and receive project credentials.`, 'info');
-          return;
-        }
-        verificationPending = false;
         activeKeys = result.keys; $('#live-key').textContent = result.keys.liveKey; $('#server-key').textContent = result.keys.serverKey; $('#canary-key').textContent = result.keys.canaryKey; keysPanel.classList.add('show'); changeMode('login'); form.classList.add('hidden'); updateSnippet(); showNotice(notice, 'Account and project created successfully.', 'success');
       } catch (error) { showNotice(notice, error.message, 'error'); }
-      finally { submit.disabled = false; if (authMode === 'login') submit.textContent = 'Sign in'; else if (verificationPending) submit.textContent = 'Verify email & create project'; else submit.textContent = 'Create account & project'; }
+      finally { submit.disabled = false; submit.textContent = authMode === 'login' ? 'Sign in' : 'Create account & project'; }
     });
     $('#snippet-type')?.addEventListener('change', updateSnippet);
     $('#copy-frontend-snippet')?.addEventListener('click', async () => { try { await copyText($('#frontend-snippet-code')?.textContent || ''); $('#copy-frontend-snippet').textContent = 'Copied'; setTimeout(() => { $('#copy-frontend-snippet').textContent = 'Copy <script>'; }, 1500); } catch {} });

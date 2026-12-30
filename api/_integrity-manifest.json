@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 153,
-  "rootDigest": "d69113b3a25bf2e76be009ffb00f6538f806e23c83fa6d150e50b9746fdbca6d",
+  "rootDigest": "ceba9cd562fe7812c1b6669c355f7f616f72bb7fff2f3db4ed7bd29c9e60498a",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "api/auth.js",
-      "sha256": "39e0376da6119cdfa067222bf1fdf619e07fab127ce6ddecd088f6c121ac16a8"
+      "sha256": "0773779dec07c6009c9580f93dbfbc955d7ac2770ed6e3ecf46a23a6a34259ac"
     },
     {
       "path": "api/cron/analytics-flush.js",
@@ -295,7 +295,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "c4333d2b56e845ebcd4a3f1e51830fe61ad092aa8dba39a49dab78181c7b9f82"
+      "sha256": "0f158a84ed7bbb12118615d83ae1dc3c803d995167c3040afdcb3272649e851e"
     },
     {
       "path": "public/arix-client.js",
@@ -311,7 +311,7 @@
     },
     {
       "path": "public/developer.html",
-      "sha256": "baa36e39a0b2d428452a5f911b6318dad34cb68ccfeda0aec43dede7d84d6ec6"
+      "sha256": "1338ec50aaf51528ed2d3809055a95f970c57ae531ca3ba7ee131eea093196b2"
     },
     {
       "path": "public/index.html",
@@ -547,7 +547,7 @@
     },
     {
       "path": "test/independent-audit-followup.test.js",
-      "sha256": "39346b06536037fcc5fdfc93205278d77e3a4a5ab1de8ffaf675966f4c323f9b"
+      "sha256": "9df18aedda4a20a9ea6ee809e7f5acace6b8ea2faa0cc005ba683b0a5d1e0e41"
     },
     {
       "path": "test/invariant-26-layer-architecture.test.js",
