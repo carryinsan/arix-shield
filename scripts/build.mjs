@@ -73,6 +73,7 @@ const testEnv = { ...env, NODE_ENV: 'test' };
 // an accidental test-side write must not touch a real shared security store.
 delete testEnv.UPSTASH_REDIS_REST_URL;
 delete testEnv.UPSTASH_REDIS_REST_TOKEN;
+delete testEnv.VERCEL;
 delete testEnv.VERCEL_ENV;
 run(['--test', '--test-concurrency=1', ...tests], `run ${tests.length} deterministic security test files serially (isolated in-memory state)`, testEnv);
 process.stdout.write('[build] Production source/configuration gates and local regression suite passed. Live infrastructure and independent compliance assessment remain separate release gates.\n');

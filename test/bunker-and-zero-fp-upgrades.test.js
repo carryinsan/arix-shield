@@ -337,8 +337,9 @@ test('Telemetry API: GET /api/telemetry, trust-badge, and diagnostic 503 classif
         url: '/api/telemetry',
         headers: {
           host: 'localhost:3000',
-          origin: 'http://localhost:3000',
-          cookie: `arix_session=${session.token}`,
+          ...(process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' ? { 'x-forwarded-proto': 'https' } : {}),
+          origin: `${(process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') ? 'https' : 'http'}://localhost:3000`,
+          cookie: `${(process.env.VERCEL === '1' || process.env.NODE_ENV === 'production') ? '__Host-arix_session' : 'arix_session'}=${session.token}`,
           ...(body ? { 'content-type': 'application/json' } : {})
         },
         body: body ? JSON.stringify(body) : undefined,

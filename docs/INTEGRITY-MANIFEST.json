@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 138,
-  "rootDigest": "00eea214bd8e266c62ccf5adc7c62a85e1137ed95171265fd67d05388ac36909",
+  "rootDigest": "c606d9fd716ad681bedb724ac630808274a333b4038faf8194cfbe527dafbbc7",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -311,7 +311,7 @@
     },
     {
       "path": "scripts/build.mjs",
-      "sha256": "7ff03808846e7c3889d63495e449353324fabb906940a43cdd1daea0b88730cf"
+      "sha256": "661a3db9d2a46acfc476e174726f44d31d790de6107b10d6c7fd85ce9d0903db"
     },
     {
       "path": "scripts/check-openapi-coverage.mjs",
@@ -451,7 +451,7 @@
     },
     {
       "path": "test/bunker-and-zero-fp-upgrades.test.js",
-      "sha256": "dc9d91a823e3e16888edf8c729ba67bfc17bad360f7ea420c6bc214a970ed581"
+      "sha256": "7efe43afa9c8966207eacb5dfe00cc0c4038526504a458c4ede4faf3082eb584"
     },
     {
       "path": "test/chat5-regressions.test.js",
