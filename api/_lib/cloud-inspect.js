@@ -210,24 +210,48 @@ export function sanitizeInboundHeaders(rawHeaders) {
   return { headers: safe, hasAuthHeader };
 }
 
+function normalizeCandidateIp(raw) {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (!cleaned) return null;
+  const bracketMatch = cleaned.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketMatch) cleaned = bracketMatch[1];
+  else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(cleaned)) cleaned = cleaned.slice(0, cleaned.lastIndexOf(':'));
+  cleaned = cleaned.replace(/^::ffff:/i, '');
+  if (cleaned && cleaned.length <= 64 && isIP(cleaned)) return cleaned;
+  return null;
+}
+
+function isNonPublicProxyIp(ip) {
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::') return true;
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('fc') || lower.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(lower)) return true;
+  if (/^(?:127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(ip)) return true;
+  const m172 = ip.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return false;
+}
+
 export function extractRealClientIp(headers, fallbackIp = '') {
-  const candidates = [
+  // Prefer the explicit, server-key-authenticated body.ip whenever it is a valid
+  // public/routable address so spoofed CF-Connecting-IP/X-Real-IP headers or
+  // shared serverless egress proxy headers cannot override or poison actor keys.
+  const explicitIp = normalizeCandidateIp(fallbackIp);
+  if (explicitIp && !isNonPublicProxyIp(explicitIp)) {
+    return explicitIp;
+  }
+  const headerCandidates = [
     headers?.['cf-connecting-ip'],
     headers?.['x-real-ip'],
     headers?.['x-vercel-forwarded-for'],
-    typeof headers?.['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'].split(',')[0] : '',
-    fallbackIp
+    typeof headers?.['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'].split(',')[0] : ''
   ];
-  for (const raw of candidates) {
-    if (typeof raw !== 'string') continue;
-    let cleaned = raw.trim();
-    const bracketMatch = cleaned.match(/^\[([^\]]+)\](?::\d+)?$/);
-    if (bracketMatch) cleaned = bracketMatch[1];
-    else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(cleaned)) cleaned = cleaned.slice(0, cleaned.lastIndexOf(':'));
-    cleaned = cleaned.replace(/^::ffff:/i, '');
-    if (cleaned && cleaned.length <= 64 && isIP(cleaned)) return cleaned;
+  for (const raw of headerCandidates) {
+    const cleaned = normalizeCandidateIp(raw);
+    if (cleaned) return cleaned;
   }
-  return 'unknown';
+  return explicitIp || 'unknown';
 }
 
 function isStaticOrPreflight(method, path) {

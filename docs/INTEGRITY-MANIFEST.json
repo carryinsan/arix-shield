@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 155,
-  "rootDigest": "0bdf74d91710dde4b3fdad0ab0e17aee552d1703a0c6e7fa479a72e8c0362bae",
+  "rootDigest": "b8163353764ad2fc8035534d5eb68d4e2a06def194c2ec6dcba19d986a80a021",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -59,7 +59,7 @@
     },
     {
       "path": "api/_lib/cloud-inspect.js",
-      "sha256": "5899c06f930f4d7c87c0c1f30e0849c0cf6ee26859009850c256f303dbc333d2"
+      "sha256": "dd9428c3e51609c21f81991ffb86cf4531836e1790a62b91b9653670548999cd"
     },
     {
       "path": "api/_lib/config-compiler.js",
@@ -559,7 +559,7 @@
     },
     {
       "path": "test/live-arena-five-bugs.test.js",
-      "sha256": "1fb03698074c0693e3b40032f800ddc06d8e3d7d411d0e3acdaa20b5f4485cf3"
+      "sha256": "527a722dbb7934443c68a3fc6b4b3839fcc804635e066f2ada8d2107286d87e3"
     },
     {
       "path": "test/local-rate-limit-isolation.test.js",

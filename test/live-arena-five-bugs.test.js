@@ -4,6 +4,7 @@ import { webcrypto } from 'node:crypto';
 import {
   runUnifiedCloudInspect,
   sanitizeInboundHeaders,
+  extractRealClientIp,
   getCachedProject,
   setCachedProject,
   invalidateProjectCache,
@@ -292,4 +293,65 @@ test('[Bug 5] Project cache supports fresh hits and stale-on-Redis-error fallbac
   assert.equal(getCachedProject(keyHash), null, 'Expired entry must not return without allowStale');
   const stale = getCachedProject(keyHash, { allowStale: true });
   assert.ok(stale && stale.project.id === enforceProject.id, 'Expired entry within stale window must return when allowStale=true');
+});
+
+test('[Bug 6] Authenticated explicit body.ip takes precedence over spoofed/proxy forwarded headers without poisoning unrelated customers', async () => {
+  // Explicit public body.ip wins over spoofed CF-Connecting-IP, X-Real-IP, and X-Forwarded-For
+  assert.equal(
+    extractRealClientIp(
+      {
+        'cf-connecting-ip': '1.2.3.4',
+        'x-real-ip': '76.76.21.21',
+        'x-vercel-forwarded-for': '76.76.21.22',
+        'x-forwarded-for': '76.76.21.23, 10.0.0.1'
+      },
+      '203.0.113.44:54321'
+    ),
+    '203.0.113.44'
+  );
+
+  // Loopback/private proxy socket IP still falls back to reverse-proxy headers
+  assert.equal(
+    extractRealClientIp({ 'cf-connecting-ip': '203.0.113.45' }, '127.0.0.1'),
+    '203.0.113.45'
+  );
+
+  // Shared egress proxy headers MUST NOT let a honeypot hit from one body.ip poison another customer
+  const isoProject = {
+    id: 'proj_ip_precedence_iso',
+    policy: { mode: 'ENFORCE', environment: 'production', rateLimitPerMinute: 120 }
+  };
+  const sharedProxyHeaders = {
+    'user-agent': 'Mozilla/5.0',
+    'x-real-ip': '76.76.21.99',
+    'x-forwarded-for': '76.76.21.99'
+  };
+
+  const hpHit = await runUnifiedCloudInspect({
+    body: {
+      action: 'inspect',
+      method: 'GET',
+      path: '/.env',
+      ip: '198.51.104.1',
+      headers: sharedProxyHeaders
+    },
+    project: isoProject
+  });
+  assert.equal(hpHit.allowed, false, 'Honeypot probe must be trapped');
+
+  const innocentCustomer = await runUnifiedCloudInspect({
+    body: {
+      action: 'inspect',
+      method: 'GET',
+      path: '/shop/running-shoes',
+      ip: '203.0.113.60',
+      headers: sharedProxyHeaders
+    },
+    project: isoProject
+  });
+  assert.equal(
+    innocentCustomer.allowed,
+    true,
+    `Different body.ip sharing proxy headers must NOT be poisoned by honeypot ban: ${JSON.stringify(innocentCustomer)}`
+  );
 });
