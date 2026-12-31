@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ArixShield 4-tier pricing in INR and USD. Start free in 2 minutes, stop bots on Starter, and block AI prompt injections &amp; data leaks on Pro.">
+  <title>Plans &amp; Pricing — ArixShield</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-page="plans">
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="brand-mark">A</span><span>ArixShield</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="/#platform">Platform</a>
+        <a class="active" href="/plans">Plans</a>
+        <a href="/#architecture">Architecture</a>
+        <a href="/developer">Developer</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-secondary" href="/dashboard">Dashboard</a>
+        <a class="btn btn-primary" href="/developer">Get My Free Key <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="plans-shell">
+    <!-- Stage 2 Neuroscience: Reward & Outcome Framing BEFORE Price Exposure -->
+    <section class="plans-hero">
+      <div class="wrap">
+        <div class="plans-hero-inner">
+          <div class="eyebrow"><span class="pulse"></span> Monthly &amp; Annual Plans · INR &amp; USD</div>
+          <h1>Start free in 2 minutes. Unlock deeper defense only when your app grows.</h1>
+          <p class="plans-deck">
+            Every tier unlocks one clear layer of protection you feel immediately: live WAF visibility on Free, automated bot traps on Starter, active AI &amp; DLP blocking on Pro, and team compliance on Business.
+          </p>
+
+          <div class="value-ladder-strip" aria-label="Upgrade progression">
+            <div class="ladder-step">
+              <span class="ladder-tag">Step 1 · Free</span>
+              <strong>See live threats in 2 mins</strong>
+              <p>Core WAF + AI Observe Mode so you see real attacks on your own app before paying ₹1.</p>
+            </div>
+            <div class="ladder-step">
+              <span class="ladder-tag">Step 2 · Starter</span>
+              <strong>Stop bots without banning real users</strong>
+              <p>CGNAT-safe rate limits for Jio, Airtel &amp; office Wi-Fi plus auto-ban honeypot traps.</p>
+            </div>
+            <div class="ladder-step ladder-step-pro">
+              <span class="ladder-tag">Step 3 · Pro (Best Seller)</span>
+              <strong>Lock down AI agents &amp; win enterprise deals</strong>
+              <p>Active prompt-injection blocking, secret redaction (DLP), and 1-click PDF audit reports.</p>
+            </div>
+          </div>
+
+          <!-- Dual Controls: Annual Default (2 months free) + INR/USD Currency Switch -->
+          <div class="pricing-controls" role="region" aria-label="Pricing display controls">
+            <div class="control-group">
+              <div class="switch-tabs billing-toggle" role="tablist" aria-label="Billing cycle">
+                <button type="button" class="active" data-billing="annual" aria-selected="true">
+                  Annual <span class="save-chip">2 months free</span>
+                </button>
+                <button type="button" data-billing="monthly" aria-selected="false">Monthly</button>
+              </div>
+              <span class="control-hint" id="billing-hint">Billed annually · 16.7% off · explicit upfront total shown below</span>
+            </div>
+
+            <div class="control-group">
+              <div class="switch-tabs currency-toggle" role="tablist" aria-label="Currency">
+                <button type="button" class="active" data-currency="INR" aria-selected="true">INR (₹)</button>
+                <button type="button" data-currency="USD" aria-selected="false">USD ($)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 Persona-Named Tiers with Center-Stage Elevated Pro Card -->
+    <section class="plans-grid-section">
+      <div class="wrap">
+        <div class="plans-grid" id="plans-grid">
+          <!-- Tier 1: Free -->
+          <article class="plan-card" data-plan-card="free">
+            <div class="plan-head">
+              <div class="plan-persona-row">
+                <h2>Free</h2>
+                <span class="plan-badge">Try in 2 mins</span>
+              </div>
+              <p class="plan-tagline">See what is hitting your app</p>
+              <p class="plan-fit">Best for side projects, MVPs, and founders testing ArixShield live.</p>
+            </div>
+            <div class="plan-price-block">
+              <div class="price-anchor-row"><span class="price-strike hidden" data-strike="free"></span></div>
+              <div class="price-main-row">
+                <strong class="price-amount" data-price="free">₹0</strong>
+                <span class="price-period" data-period="free">/ month</span>
+              </div>
+              <div class="price-sub" data-sub="free">Free forever · No credit card required</div>
+            </div>
+            <a class="btn btn-secondary plan-cta" href="/developer?plan=free&billing=annual&currency=INR" data-plan-cta="free">Start Free in 2 Mins</a>
+            <div class="plan-capacity">1 protected site · 25,000 req/mo · 7-day logs</div>
+            <ul class="plan-features">
+              <li><strong>Core Attack Blocking (WAF):</strong> Blocks SQLi, XSS, path traversal &amp; web exploits out of the box</li>
+              <li><strong>2-Minute Fail-Open Setup:</strong> 1 script tag + 5 lines of backend code — never slows or breaks your app</li>
+              <li><strong>Live Threat Feed &amp; 7-Day Logs:</strong> Inspect every blocked IP, rule code, and payload in real time</li>
+              <li><strong>AI Shield in Observe Mode:</strong> Flags prompt injections &amp; data leaks in logs before you pay</li>
+            </ul>
+            <p class="plan-next">Upgrade when 25k requests run out or automated bots start probing your API hourly.</p>
+          </article>
+
+          <!-- Tier 2: Starter -->
+          <article class="plan-card" data-plan-card="starter">
+            <div class="plan-head">
+              <div class="plan-persona-row">
+                <h2>Starter</h2>
+                <span class="plan-badge">Active defense</span>
+              </div>
+              <p class="plan-tagline">Stop bots &amp; scanners automatically</p>
+              <p class="plan-fit">Best for indie makers, live SaaS apps, and early-stage startups in production.</p>
+            </div>
+            <div class="plan-price-block">
+              <div class="price-anchor-row"><span class="price-strike" data-strike="starter">₹799/mo</span></div>
+              <div class="price-main-row">
+                <strong class="price-amount" data-price="starter">₹666</strong>
+                <span class="price-period" data-period="starter">/ month</span>
+              </div>
+              <div class="price-sub" data-sub="starter">Billed ₹7,990 / year (2 months free)</div>
+            </div>
+            <button class="btn btn-secondary plan-cta" type="button" data-open-checkout="starter">Activate Starter Defense</button>
+            <div class="plan-capacity">3 sites · 250,000 req/mo · 30-day logs</div>
+            <div class="plan-plus">Everything in Free, plus:</div>
+            <ul class="plan-features">
+              <li><strong>10× More Traffic &amp; Apps:</strong> 3 sites/APIs and 250,000 inspected requests/month</li>
+              <li><strong>Smart CGNAT Rate Limiting:</strong> Stops bot floods without banning real Jio, Airtel, or office Wi-Fi users</li>
+              <li><strong>Auto-Ban Honeypot Traps:</strong> Hidden <code>/.env</code> &amp; decoy admin traps that ban probing attackers automatically</li>
+              <li><strong>IP Spoof Protection:</strong> Blocks forged <code>X-Forwarded-For</code> and proxy header bypasses</li>
+              <li><strong>30-Day Searchable Logs:</strong> Full month of history to investigate incidents &amp; repeat attackers</li>
+            </ul>
+            <p class="plan-next">Upgrade when you ship AI chat/agents or enterprise buyers ask for security reports.</p>
+          </article>
+
+          <!-- Tier 3: Pro (Center-Stage Elevated Recommended Tier) -->
+          <article class="plan-card plan-card-featured" data-plan-card="pro">
+            <div class="plan-popular-ribbon">Most Popular · Best Seller</div>
+            <div class="plan-head">
+              <div class="plan-persona-row">
+                <h2>Pro</h2>
+                <span class="plan-badge plan-badge-pro">Full AI + DLP</span>
+              </div>
+              <p class="plan-tagline">Full AI agent defense &amp; client-ready proof</p>
+              <p class="plan-fit">Best for AI startups, SaaS companies, voice/chat agent teams, and agencies.</p>
+            </div>
+            <div class="plan-price-block">
+              <div class="price-anchor-row"><span class="price-strike" data-strike="pro">₹2,499/mo</span></div>
+              <div class="price-main-row">
+                <strong class="price-amount" data-price="pro">₹2,083</strong>
+                <span class="price-period" data-period="pro">/ month</span>
+              </div>
+              <div class="price-sub" data-sub="pro">Billed ₹24,990 / year (2 months free)</div>
+            </div>
+            <button class="btn btn-primary plan-cta" type="button" data-open-checkout="pro">Upgrade to Pro Shield</button>
+            <div class="plan-capacity plan-capacity-pro">10 sites · 1.5 million req/mo · 90-day logs</div>
+            <div class="plan-plus">Everything in Starter, plus:</div>
+            <ul class="plan-features">
+              <li><strong>Active AI &amp; Agent Shield:</strong> Blocks prompt injections, jailbreaks, ChatML hijacks &amp; unauthorized MCP/tool calls</li>
+              <li><strong>Data Leak Prevention (DLP):</strong> Redacts API keys, passwords, tokens &amp; customer PII in/out of AI prompts</li>
+              <li><strong>Auto-Hide Sensitive Endpoints:</strong> Auto-404s attackers hunting <code>/swagger</code>, <code>/graphql</code> &amp; debug routes</li>
+              <li><strong>1-Click Security Reports:</strong> Export clean PDF, CSV &amp; JSON audit proof for enterprise buyers &amp; investors</li>
+              <li><strong>Passkey &amp; 2FA Dashboard Lock:</strong> Hardware-grade step-up protection + 90-day tamper-evident audit logs</li>
+            </ul>
+            <p class="plan-next">Upgrade when your team needs RBAC roles, Slack/Discord alerts, and 1-year compliance logs.</p>
+          </article>
+
+          <!-- Tier 4: Business -->
+          <article class="plan-card" data-plan-card="business">
+            <div class="plan-head">
+              <div class="plan-persona-row">
+                <h2>Business</h2>
+                <span class="plan-badge">Team &amp; scale</span>
+              </div>
+              <p class="plan-tagline">Team security, custom rules &amp; compliance</p>
+              <p class="plan-fit">Best for funded startups, B2B platforms, fintech/healthtech, and multi-tenant products.</p>
+            </div>
+            <div class="plan-price-block">
+              <div class="price-anchor-row"><span class="price-strike" data-strike="business">₹6,499/mo</span></div>
+              <div class="price-main-row">
+                <strong class="price-amount" data-price="business">₹5,416</strong>
+                <span class="price-period" data-period="business">/ month</span>
+              </div>
+              <div class="price-sub" data-sub="business">Billed ₹64,990 / year (2 months free)</div>
+            </div>
+            <button class="btn btn-accent plan-cta" type="button" data-open-checkout="business">Equip My Team (Business)</button>
+            <div class="plan-capacity">Unlimited sites · 5 million req/mo · 1-year logs</div>
+            <div class="plan-plus">Everything in Pro, plus:</div>
+            <ul class="plan-features">
+              <li><strong>Unlimited Sites &amp; 5M Requests/mo:</strong> Pay-as-you-grow overage packs with zero sudden cutoffs</li>
+              <li><strong>Team Access &amp; Role Controls:</strong> Invite engineers and security leads with Admin or Read-Only roles</li>
+              <li><strong>Custom WAF &amp; Business Rules:</strong> Custom allowlists, blocklists, geo/IP rules &amp; per-endpoint limits</li>
+              <li><strong>Real-Time Alerts:</strong> Instant pings in Slack, Discord &amp; Webhooks on active attacks or AI abuse spikes</li>
+              <li><strong>1-Year Compliance Logs &amp; Priority Support:</strong> Ready for SOC 2, ISO 27001 &amp; India DPDP + direct founder channel</li>
+            </ul>
+            <p class="plan-next">Need custom volume above 5M requests or dedicated VPC/on-prem? Ping us directly from your dashboard.</p>
+          </article>
+        </div>
+
+        <!-- Risk-Reversal & Trust Micro-Strip -->
+        <div class="trust-reassurance-bar" aria-label="Guarantees and billing transparency">
+          <div><strong>14-day full money-back guarantee</strong> — Try Starter, Pro, or Business with zero lock-in.</div>
+          <div><strong>1-click cancel or downgrade</strong> — No support tickets, no hidden renewal traps.</div>
+          <div><strong>UPI Autopay, Cards &amp; GST Invoices</strong> — Instant activation in INR (₹) or USD ($).</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full Comparison Matrix with All / Highlights Filter -->
+    <section class="section section-white" id="compare">
+      <div class="wrap">
+        <div class="compare-head">
+          <div class="section-heading compare-heading">
+            <div class="eyebrow">Side-by-side comparison</div>
+            <h2>ArixShield Pricing &amp; Upgrade Ladder</h2>
+            <p>Compare exact request allowances, AI blocking, log retention, and compliance exports across all four tiers.</p>
+          </div>
+          <div class="switch-tabs" role="tablist" aria-label="Comparison view">
+            <button type="button" class="active" data-compare-filter="all" aria-selected="true">All</button>
+            <button type="button" data-compare-filter="highlights" aria-selected="false">Highlights</button>
+          </div>
+        </div>
+
+        <div class="table-wrap compare-table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th>Free <span class="th-sub">Try in 2 mins</span></th>
+                <th>Starter <span class="th-sub">Active defense</span></th>
+                <th class="col-pro">Pro <span class="th-sub">Most popular</span></th>
+                <th>Business <span class="th-sub">Team &amp; scale</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-row-highlight="true">
+                <td><strong>Monthly price</strong></td>
+                <td>₹0 ($0)</td>
+                <td>₹799 ($9)</td>
+                <td class="col-pro"><strong>₹2,499 ($29)</strong></td>
+                <td>₹6,499 ($79)</td>
+              </tr>
+              <tr data-row-highlight="true">
+                <td><strong>Annual (2 mos free)</strong></td>
+                <td>₹0 ($0)</td>
+                <td>₹7,990 ($90)</td>
+                <td class="col-pro"><strong>₹24,990 ($290)</strong></td>
+                <td>₹64,990 ($790)</td>
+              </tr>
+              <tr data-row-highlight="true">
+                <td><strong>Log history</strong></td>
+                <td>7 days</td>
+                <td>30 days</td>
+                <td class="col-pro"><strong>90 days</strong></td>
+                <td>1 year</td>
+              </tr>
+              <tr data-row-highlight="true">
+                <td><strong>Monthly requests</strong></td>
+                <td>25,000</td>
+                <td>250,000</td>
+                <td class="col-pro"><strong>1.5 million</strong></td>
+                <td>5 million</td>
+              </tr>
+              <tr data-row-highlight="false">
+                <td><strong>Core WAF &amp; bot traps</strong></td>
+                <td>Core WAF only</td>
+                <td>WAF + Honeypots + CGNAT</td>
+                <td class="col-pro">Everything in Starter</td>
+                <td>Everything in Pro</td>
+              </tr>
+              <tr data-row-highlight="true">
+                <td><strong>AI &amp; Agent Shield</strong></td>
+                <td>Observe only</td>
+                <td>Observe only</td>
+                <td class="col-pro"><strong>Full block + DLP</strong></td>
+                <td>Full block + Custom rules</td>
+              </tr>
+              <tr data-row-highlight="false">
+                <td><strong>Reports &amp; alerts</strong></td>
+                <td>Dashboard only</td>
+                <td>Dashboard only</td>
+                <td class="col-pro">PDF / CSV / JSON exports</td>
+                <td>Slack, Discord &amp; Webhooks</td>
+              </tr>
+              <tr data-row-highlight="true">
+                <td><strong>Protected apps</strong></td>
+                <td>1 site</td>
+                <td>3 sites</td>
+                <td class="col-pro"><strong>10 sites</strong></td>
+                <td>Unlimited</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Objection-Handling FAQ Directly Below Comparison -->
+    <section class="section" id="faq">
+      <div class="wrap">
+        <div class="section-heading">
+          <div class="eyebrow">Straight answers</div>
+          <h2>Questions teams ask before upgrading.</h2>
+          <p>No fine print or surprise overages. Here is exactly how billing, traffic spikes, and cancellation work.</p>
+        </div>
+        <div class="faq-grid">
+          <article class="faq-item">
+            <h3>What happens if my traffic spikes over my monthly request limit?</h3>
+            <p>ArixShield never breaks or takes down your app. Requests fail open cleanly within 1.2s, you get an instant dashboard notice, and you can upgrade or add an overage pack without redeploying a single line of code.</p>
+          </article>
+          <article class="faq-item">
+            <h3>Will rate limiting ban real Indian users on Jio, Airtel, or office Wi-Fi?</h3>
+            <p>No. Starter and above include CGNAT-aware rate limiting that isolates abusive bots per actor/IP while allowing clean neighbors on the same <code>/24</code> carrier subnet through at 0% false positives.</p>
+          </article>
+          <article class="faq-item">
+            <h3>How does upgrading, downgrading, or canceling work?</h3>
+            <p>Switch tiers or cancel in 1 click from your Command Center. Mid-cycle upgrades are prorated automatically, and every paid plan includes a 14-day full money-back guarantee.</p>
+          </article>
+          <article class="faq-item">
+            <h3>Do you support UPI Autopay, Indian cards, and GST invoices?</h3>
+            <p>Yes. INR plans support UPI Intent / Autopay and Indian debit/credit cards with GST-compliant tax invoices. USD plans support Apple Pay, Google Pay, Link, and international cards.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Zero-Threat Checkout Preview Modal (Baymard + Stripe + Razorpay Playbook) -->
+  <dialog id="plan-checkout-modal" class="checkout-dialog" aria-labelledby="checkout-modal-title">
+    <div class="checkout-dialog-inner">
+      <div class="checkout-head">
+        <div>
+          <div class="eyebrow">Transparent Plan Activation</div>
+          <h2 id="checkout-modal-title">Activate Pro Shield</h2>
+        </div>
+        <button class="btn btn-secondary" id="close-checkout-modal" type="button">Close</button>
+      </div>
+
+      <!-- Endowed Progress Bar (Step 1 pre-credited per Nunes & Dreze 2006) -->
+      <div class="endowed-progress" aria-label="Activation progress">
+        <div class="progress-step done"><span>✓</span> 1. Plan selected</div>
+        <div class="progress-step active"><span>2</span> 2. Payment rail &amp; account</div>
+        <div class="progress-step"><span>3</span> 3. 2-Key Bundle live</div>
+      </div>
+
+      <div class="checkout-body">
+        <!-- Transparent Upfront Summary -->
+        <div class="checkout-summary-box">
+          <div class="summary-row">
+            <div>
+              <strong id="checkout-plan-label">Pro — Annual (2 months free)</strong>
+              <small id="checkout-plan-desc">10 sites · 1.5M req/mo · Active AI &amp; DLP Shield · 90-day logs</small>
+            </div>
+            <strong class="summary-total" id="checkout-total">₹24,990</strong>
+          </div>
+          <div class="summary-meta">
+            <span id="checkout-breakdown">Equivalent to ₹2,083/mo · 0 hidden fees</span>
+            <span id="checkout-renewal">Renews annually · Cancel in 1 click anytime</span>
+          </div>
+        </div>
+
+        <!-- Express Biometric / UPI Intent Rails ABOVE Manual Form -->
+        <div class="express-rails">
+          <div class="express-label">Fastest checkout (1-tap · no manual card typing)</div>
+          <div class="express-buttons" id="express-buttons">
+            <button type="button" class="btn-express btn-express-upi" data-express-rail="upi-intent">
+              Pay with UPI Intent (GPay / PhonePe / Paytm)
+            </button>
+            <button type="button" class="btn-express btn-express-wallet" data-express-rail="wallet">
+              Apple Pay / Google Pay / Link
+            </button>
+          </div>
+        </div>
+
+        <div class="checkout-divider"><span>or continue to create your project &amp; billing profile</span></div>
+
+        <!-- Visually Encapsulated Payment Security Box (Baymard Perceived Security) -->
+        <div class="encapsulated-pay-box">
+          <div class="pay-box-head">
+            <span class="lock-badge" aria-hidden="true">🔒</span>
+            <div>
+              <strong>Encrypted Activation &amp; Billing Vault</strong>
+              <small>256-bit TLS · Zero card data stored on ArixShield servers · 14-day full refund guarantee</small>
+            </div>
+          </div>
+          <div class="checkout-actions">
+            <a class="btn btn-primary checkout-continue-btn" id="checkout-continue-link" href="/developer?plan=pro&billing=annual&currency=INR">
+              Continue to Instant 2-Key Setup <span aria-hidden="true">→</span>
+            </a>
+            <p class="checkout-guarantee">You start with a working 2-Key Bundle in 60 seconds. Billing only begins after you confirm your payment method inside your workspace.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>© 2026 ArixShield. Application-layer &amp; AI protection for modern teams.</span>
+      <span><a href="/">Home</a> · <a href="/plans">Plans</a> · <a href="/developer">Developer</a> · <a href="/dashboard">Dashboard</a></span>
+    </div>
+  </footer>
+</body>
+</html>

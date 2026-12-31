@@ -707,5 +707,164 @@
     ['#close-advanced-ram-top', '#close-advanced-ram-bottom'].forEach((sel) => $(sel)?.addEventListener('click', close));
     modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   }
-  document.addEventListener('DOMContentLoaded', () => { initAdvancedRamModal(); const page = document.body.dataset.page; if (page === 'developer') initDeveloper(); if (page === 'dashboard') initDashboard(); });
+    function initSelectedPlanBanner() {
+    const banner = $('#selected-plan-banner');
+    if (!banner) return;
+    const params = new URLSearchParams(location.search);
+    const plan = (params.get('plan') || '').toLowerCase();
+    const billing = (params.get('billing') || 'annual').toLowerCase();
+    const currency = (params.get('currency') || 'INR').toUpperCase();
+    const rail = params.get('rail') || '';
+    const labels = { free: 'Free', starter: 'Starter', pro: 'Pro (Most Popular)', business: 'Business' };
+    if (!labels[plan]) return;
+    const railLabel = rail === 'upi-intent' ? ' · UPI Intent selected' : rail === 'wallet' ? ' · Express Wallet selected' : '';
+    banner.textContent = `Selected plan: ${labels[plan]} (${billing === 'monthly' ? 'Monthly' : 'Annual · 2 months free'} · ${currency}${railLabel}) — create your account to activate your 2-Key Bundle.`;
+    banner.classList.remove('hidden');
+  }
+  function initPlans() {
+    const CATALOG = {
+      free: {
+        name: 'Free',
+        desc: '1 site · 25,000 req/mo · Core WAF + AI Observe Mode · 7-day logs',
+        INR: { monthly: '₹0', annualPerMonth: '₹0', annualTotal: '₹0' },
+        USD: { monthly: '$0', annualPerMonth: '$0', annualTotal: '$0' }
+      },
+      starter: {
+        name: 'Starter',
+        desc: '3 sites · 250,000 req/mo · CGNAT Rate Limits + Auto-Ban Honeypots · 30-day logs',
+        INR: { monthly: '₹799', annualPerMonth: '₹666', annualTotal: '₹7,990' },
+        USD: { monthly: '$9', annualPerMonth: '$7.50', annualTotal: '$90' }
+      },
+      pro: {
+        name: 'Pro',
+        desc: '10 sites · 1.5M req/mo · Active AI & DLP Shield + PDF Reports · 90-day logs',
+        INR: { monthly: '₹2,499', annualPerMonth: '₹2,083', annualTotal: '₹24,990' },
+        USD: { monthly: '$29', annualPerMonth: '$24.17', annualTotal: '$290' }
+      },
+      business: {
+        name: 'Business',
+        desc: 'Unlimited sites · 5M req/mo · Team RBAC + Custom Rules + Slack/Webhooks · 1-year logs',
+        INR: { monthly: '₹6,499', annualPerMonth: '₹5,416', annualTotal: '₹64,990' },
+        USD: { monthly: '$79', annualPerMonth: '$65.83', annualTotal: '$790' }
+      }
+    };
+    let billing = 'annual';
+    let currency = 'INR';
+    let activePlan = 'pro';
+
+    function renderPrices() {
+      const hint = $('#billing-hint');
+      if (hint) {
+        hint.textContent = billing === 'annual'
+          ? 'Billed annually · 16.7% off (2 months free) · explicit upfront total shown below'
+          : 'Billed monthly · switch to Annual anytime for 2 months free';
+      }
+      Object.keys(CATALOG).forEach((key) => {
+        const tier = CATALOG[key][currency];
+        const priceEl = $(`[data-price="${key}"]`);
+        const strikeEl = $(`[data-strike="${key}"]`);
+        const subEl = $(`[data-sub="${key}"]`);
+        const freeCta = $(`[data-plan-cta="${key}"]`);
+        if (key === 'free') {
+          if (priceEl) priceEl.textContent = tier.monthly;
+          if (subEl) subEl.textContent = 'Free forever · No credit card required';
+          if (freeCta) freeCta.setAttribute('href', `/developer?plan=free&billing=${billing}&currency=${currency}`);
+          return;
+        }
+        if (billing === 'annual') {
+          if (strikeEl) { strikeEl.textContent = `${tier.monthly}/mo`; strikeEl.classList.remove('hidden'); }
+          if (priceEl) priceEl.textContent = tier.annualPerMonth;
+          if (subEl) subEl.textContent = `Billed ${tier.annualTotal} / year (2 months free)`;
+        } else {
+          if (strikeEl) strikeEl.classList.add('hidden');
+          if (priceEl) priceEl.textContent = tier.monthly;
+          if (subEl) subEl.textContent = `Or ${tier.annualTotal}/yr billed annually (2 mos free)`;
+        }
+      });
+    }
+
+    function openCheckoutModal(planKey) {
+      const modal = $('#plan-checkout-modal');
+      if (!modal || !CATALOG[planKey]) return;
+      activePlan = planKey;
+      const item = CATALOG[planKey];
+      const tier = item[currency];
+      const isAnnual = billing === 'annual';
+      if ($('#checkout-modal-title')) $('#checkout-modal-title').textContent = `Activate ${item.name} Shield`;
+      if ($('#checkout-plan-label')) $('#checkout-plan-label').textContent = `${item.name} — ${isAnnual ? 'Annual (2 months free)' : 'Monthly'}`;
+      if ($('#checkout-plan-desc')) $('#checkout-plan-desc').textContent = item.desc;
+      if ($('#checkout-total')) $('#checkout-total').textContent = isAnnual ? tier.annualTotal : tier.monthly;
+      if ($('#checkout-breakdown')) {
+        $('#checkout-breakdown').textContent = isAnnual
+          ? `Equivalent to ${tier.annualPerMonth}/mo · 0 hidden fees`
+          : `Billed monthly · Save 2 months on annual`;
+      }
+      if ($('#checkout-renewal')) {
+        $('#checkout-renewal').textContent = isAnnual
+          ? 'Renews annually · Cancel in 1 click anytime'
+          : 'Renews monthly · Cancel in 1 click anytime';
+      }
+      const baseHref = `/developer?plan=${encodeURIComponent(planKey)}&billing=${encodeURIComponent(billing)}&currency=${encodeURIComponent(currency)}`;
+      if ($('#checkout-continue-link')) $('#checkout-continue-link').setAttribute('href', baseHref);
+      if (typeof modal.showModal === 'function') modal.showModal();
+      else modal.setAttribute('open', '');
+    }
+
+    $$('[data-billing]').forEach((btn) => btn.addEventListener('click', () => {
+      billing = btn.dataset.billing === 'monthly' ? 'monthly' : 'annual';
+      $$('[data-billing]').forEach((b) => {
+        const active = b.dataset.billing === billing;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      renderPrices();
+    }));
+
+    $$('[data-currency]').forEach((btn) => btn.addEventListener('click', () => {
+      currency = btn.dataset.currency === 'USD' ? 'USD' : 'INR';
+      $$('[data-currency]').forEach((b) => {
+        const active = b.dataset.currency === currency;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      renderPrices();
+    }));
+
+    $$('[data-compare-filter]').forEach((btn) => btn.addEventListener('click', () => {
+      const mode = btn.dataset.compareFilter === 'highlights' ? 'highlights' : 'all';
+      $$('[data-compare-filter]').forEach((b) => {
+        const active = b.dataset.compareFilter === mode;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      $$('[data-row-highlight]').forEach((row) => {
+        const isHi = row.dataset.rowHighlight === 'true';
+        row.classList.toggle('hidden', mode === 'highlights' && !isHi);
+      });
+    }));
+
+    $$('[data-open-checkout]').forEach((btn) => btn.addEventListener('click', () => {
+      openCheckoutModal(btn.dataset.openCheckout);
+    }));
+
+    $$('[data-express-rail]').forEach((btn) => btn.addEventListener('click', () => {
+      const rail = btn.dataset.expressRail || '';
+      location.href = `/developer?plan=${encodeURIComponent(activePlan)}&billing=${encodeURIComponent(billing)}&currency=${encodeURIComponent(currency)}&rail=${encodeURIComponent(rail)}`;
+    }));
+
+    const modal = $('#plan-checkout-modal');
+    $('#close-checkout-modal')?.addEventListener('click', () => {
+      if (modal && typeof modal.close === 'function') modal.close();
+      else modal?.removeAttribute('open');
+    });
+    modal?.addEventListener('click', (e) => {
+      if (e.target === modal) {
+        if (typeof modal.close === 'function') modal.close();
+        else modal.removeAttribute('open');
+      }
+    });
+
+    renderPrices();
+  }
+  document.addEventListener('DOMContentLoaded', () => { initAdvancedRamModal(); const page = document.body.dataset.page; if (page === 'plans') initPlans(); if (page === 'developer') { initSelectedPlanBanner(); initDeveloper(); } if (page === 'dashboard') initDashboard(); });
 })();

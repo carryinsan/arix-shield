@@ -2,8 +2,8 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 155,
-  "rootDigest": "57ce08b32ab9895f22e9a51f17cde41aafcdc3af10a1b5f02b9a9fb9140a278d",
+  "fileCount": 156,
+  "rootDigest": "3429877cfa09e441de4d9cfa913adb72a51032ee0f42ff188854a9c0bd50c976",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -295,7 +295,7 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "b662e99578da5b319b9aab280d41ac33d77d248f6d7318f56e1b66106af23ceb"
+      "sha256": "82f3cd6cd0d4d28a2c30fec370a4bc06f90bbc5bfbcfaad7bd3f55734a9a7de6"
     },
     {
       "path": "public/arix-client.js",
@@ -307,19 +307,23 @@
     },
     {
       "path": "public/dashboard.html",
-      "sha256": "bc88eece8637d689b87e648547c33e21dab31e018256ab834cf17ca69e9e5eb4"
+      "sha256": "43d05d6530530157741656844d9d4fb565f4dc88444e67e1074e842bfb372a1b"
     },
     {
       "path": "public/developer.html",
-      "sha256": "1338ec50aaf51528ed2d3809055a95f970c57ae531ca3ba7ee131eea093196b2"
+      "sha256": "509f5896b0d6d55179bfe3c07b7b6e0e0956fbcf0ec6cdeecaa1d470e3f6f991"
     },
     {
       "path": "public/index.html",
-      "sha256": "a3486e88e0169eaa2ba81a52dbe66dcf422f22d354d2173ab2f4e8e45d109779"
+      "sha256": "d42706b10c098ee3215408ae139a01373f7e9b5874bc3489f4e812b7b02198af"
     },
     {
       "path": "public/origin-settings.js",
       "sha256": "0e5853c9ae6287b0d23d078344d10ccec5e575f78d2fe10336fc208e5503fd89"
+    },
+    {
+      "path": "public/plans.html",
+      "sha256": "55c4c02ffa369ba7142789bed850ba1e5113452160544099085e92d7aef76871"
     },
     {
       "path": "scripts/asvs-l3-verifier.mjs",
@@ -559,7 +563,7 @@
     },
     {
       "path": "test/live-arena-five-bugs.test.js",
-      "sha256": "31932cdc53c3790d26f970df25d82c8e859edd4d7fa837e4ef98ba0db8e98ee7"
+      "sha256": "723a3aa1873c43ed6fc109afd039e9699987c610f2e3c12c28583f6dd00cf028"
     },
     {
       "path": "test/local-rate-limit-isolation.test.js",

@@ -506,3 +506,37 @@ test('[Ultra Gap s7-11] Honeypot ban on custom actorId also durably bans ip:<ip>
   assert.equal(followup.allowed, false, `s7-11 follow-up from ${attackerIp} MUST be blocked, got ${JSON.stringify(followup)}`);
   assert.equal(followup.status, 403);
 });
+
+test('[Frontend & Plans Tab] /plans route, strict CSP (0 inline styles), 4-tier INR/USD pricing ladder, and conversion checkout modal are wired across all pages', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const [indexHtml, plansHtml, devHtml, dashHtml, vercelJson, appJs] = await Promise.all([
+    readFile(new URL('../public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/plans.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/developer.html', import.meta.url), 'utf8'),
+    readFile(new URL('../public/dashboard.html', import.meta.url), 'utf8'),
+    readFile(new URL('../vercel.json', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8')
+  ]);
+
+  for (const [name, html] of [
+    ['index.html', indexHtml],
+    ['plans.html', plansHtml],
+    ['developer.html', devHtml],
+    ['dashboard.html', dashHtml]
+  ]) {
+    assert.ok(!/\bstyle\s*=/i.test(html), `${name} must contain zero inline style= attributes`);
+    assert.ok(!/<style[\s>]/i.test(html), `${name} must contain zero <style> tags`);
+    assert.match(html, /href="\/plans"/, `${name} must include a Plans navigation tab`);
+  }
+
+  for (const token of ['₹0', '₹799', '₹2,499', '₹6,499', '₹7,990', '₹24,990', '₹64,990', '$9', '$29', '$79', '$90', '$290', '$790']) {
+    assert.ok(plansHtml.includes(token), `plans.html must include pricing token ${token}`);
+  }
+  assert.match(plansHtml, /id="plan-checkout-modal"/, 'plans.html must include checkout preview modal');
+  assert.match(plansHtml, /data-billing="annual"/, 'plans.html must include annual billing toggle');
+  assert.match(plansHtml, /data-currency="INR"/, 'plans.html must include INR/USD currency toggle');
+  assert.match(plansHtml, /data-compare-filter="highlights"/, 'plans.html must include All/Highlights filter');
+  assert.match(dashHtml, /id="plan-upgrade-trigger"/, 'dashboard.html must include live upgrade trigger banner');
+  assert.match(vercelJson, /"source":\s*"\/plans"/, 'vercel.json must rewrite /plans to /plans.html');
+  assert.match(appJs, /function initPlans\(/, 'app.js must implement initPlans()');
+});
