@@ -22,7 +22,7 @@ One pinned first-party runtime helper, `@vercel/functions@3.10.5`, is declared f
 The canonical source manifest is `docs/INTEGRITY-MANIFEST.json`, mirrored byte-for-byte at `api/_integrity-manifest.json`. The distributed files contain SHA-256 hashes but no HMAC signature; they are intentionally unsigned so the operator can sign them with the actual production master secret in trusted CI. `npm run check` validates the manifest, its mirror, imported modules, syntax, and the repository's static scanner. Do not manually edit the generated metadata markers.
 
 <!-- ARIX-MANIFEST-FILE-COUNT:155 -->
-<!-- ARIX-MANIFEST-ROOT:b8163353764ad2fc8035534d5eb68d4e2a06def194c2ec6dcba19d986a80a021 -->
+<!-- ARIX-MANIFEST-ROOT:57ce08b32ab9895f22e9a51f17cde41aafcdc3af10a1b5f02b9a9fb9140a278d -->
 <!-- ARIX-SECURITY-CONSTANTS:RSA_MIN_BITS=3072;SCRYPT_N=32768;SCRYPT_R=8;SCRYPT_P=3;LEGACY_PBKDF2_ITERATIONS=600000;HIBP_LOOKUP_TIMEOUT_MS=400 -->
 
 ## Local verification

@@ -397,22 +397,28 @@ async function serverEvent(body, req, res) {
   const actionQuota = await rateLimit({ key: `arix:server-action:${action}:${project.id}:${resolved.hash}`, algorithm: 'TOKEN_BUCKET', limit: actionLimits[action] || 300, windowMs: 60000 });
   if (!actionQuota.allowed) return sendJson(res, 429, { error: `ArixShield ${action} quota exceeded.` }, { 'Retry-After': String(Math.max(1, Math.ceil(actionQuota.retryAfterMs / 1000))) });
   if (body.action === 'honeypot') {
-    if (project.policy?.hiveImmunityEnabled !== false && body.ip) { await reportHiveSignal(String(body.ip), { weight: 30, category: 'HONEYPOT_HIT' }).catch(() => {}); }
     const path = String(body.path || '/').split('?')[0].slice(0, 180);
-    const mirage = await trapMirage(project.id, path, 'HONEYPOT_ROUTE');
     const actorId = String(body.actorId || 'anonymous').slice(0, 180);
-    const ip = String(body.ip || '').slice(0, 64);
+    const ip = String(body.ip || '').slice(0, 64).trim();
+    const ipActorId = ip && ip !== 'unknown' ? `ip:${ip}` : '';
     recordLocalHoneypotBan(project.id, actorId, ip);
-    const ban = await banActorForHoneypot(project.id, actorId, ip);
+    const [mirage, ban] = await Promise.all([
+      trapMirage(project.id, path, 'HONEYPOT_ROUTE'),
+      banActorForHoneypot(project.id, actorId, ip),
+      ipActorId && ipActorId !== actorId ? banActorForHoneypot(project.id, ipActorId, ip) : Promise.resolve(null),
+      project.policy?.hiveImmunityEnabled !== false && ip ? reportHiveSignal(ip, { weight: 30, category: 'HONEYPOT_HIT' }).catch(() => {}) : Promise.resolve()
+    ]);
     const ja4 = process.env.VERCEL === '1' ? String(body.ja4 || '').slice(0, 160) : '';
     const ja4Hash = ja4 ? await sha256Hex(`${project.id}:${ja4}`) : null;
-    if (ja4Hash && ban.actorHash) await setString(`arix:trap:ja4:${project.id}:${ja4Hash}:${ban.actorHash}`, String(Date.now()), 600);
-    await recordProjectEvent(project.id, {
-      type: 'HONEYPOT_ROUTE_HIT', blocked: Boolean(ban.actorHash), reason: 'Reconnaissance route accessed',
-      timestamp: new Date().toISOString(), path, method: String(body.method || 'GET').toUpperCase().slice(0, 12),
-      ipHint: ip, actorHash: ban.actorHash, ja4Hash, banUntil: new Date(ban.until).toISOString(),
-      mirage: mirage.data
-    }, { threat: true });
+    await Promise.all([
+      ja4Hash && ban.actorHash ? setString(`arix:trap:ja4:${project.id}:${ja4Hash}:${ban.actorHash}`, String(Date.now()), 600) : Promise.resolve(),
+      recordProjectEvent(project.id, {
+        type: 'HONEYPOT_ROUTE_HIT', blocked: Boolean(ban.actorHash || ipActorId), reason: 'Reconnaissance route accessed',
+        timestamp: new Date().toISOString(), path, method: String(body.method || 'GET').toUpperCase().slice(0, 12),
+        ipHint: ip, actorHash: ban.actorHash, ja4Hash, banUntil: new Date(ban.until).toISOString(),
+        mirage: mirage.data
+      }, { threat: true })
+    ]);
     return sendJson(res, 200, { ...mirage, arix: { mode: 'PHANTOM_SANDBOX', synthetic: true } });
   }
   if (body.action === 'register-chameleon-id') {

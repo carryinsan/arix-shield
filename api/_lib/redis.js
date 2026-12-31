@@ -80,6 +80,15 @@ async function command(parts) {
   try {
     return await execOn(endpoint);
   } catch (primaryError) {
+    const transient = primaryError?.name !== 'CircuitOpenError' && !String(primaryError?.message || '').startsWith('Upstash Redis error:');
+    if (transient) {
+      await new Promise((r) => setTimeout(r, 80));
+      try { return await execOn(endpoint); } catch (retryError) {
+        const secondary = secondaryRedisEndpoint();
+        if (!secondary) throw retryError;
+        return await execOn(secondary);
+      }
+    }
     const secondary = secondaryRedisEndpoint();
     if (!secondary) throw primaryError;
     return await execOn(secondary);

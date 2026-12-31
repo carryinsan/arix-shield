@@ -37,7 +37,8 @@ const HONEYPOT_PATHS = new Set([
   '/actuator/heapdump', '/server-status', '/.aws/credentials'
 ]);
 const PROTO_KEY_RE = /(?:__proto__|constructor\s*(?:\.\s*prototype|\[\s*['"]?prototype['"]?\s*\])|\bprototype\s*(?:\[|\.))/i;
-const SQL_NOSQL_VECTOR_RE = /(?:\bunion\s+(?:all\s+)?select\b|'\s*or\s*'[^']*'\s*=\s*'|\bor\s+1\s*=\s*1\b|;\s*(?:drop|truncate|alter)\s+(?:table|database|schema)\b|;\s*delete\s+from\s+[a-z_]|;\s*insert\s+into\s+[a-z_]|\bwith\s+[a-z_][a-z0-9_]*\s+as\s*\(\s*(?:delete|update|insert)\s+|\b(?:query_to_xml|xp_cmdshell|load_file|into\s+outfile)\s*\(|\bwaitfor\s+delay\b|\bpg_sleep\s*\(|\bsleep\s*\(\s*\d+\s*\)|\$(?:where|ne|gt|gte|lt|lte|regex|function|expr)\b)/i;
+const SQL_NOSQL_VECTOR_RE = /(?:\bunion\s+(?:all\s+)?select\b|'\s*or\s*'[^']*'\s*=\s*'|\bor\s+1\s*=\s*1\b|;\s*(?:drop|truncate|alter)\s+(?:table|database|schema)\b|;\s*delete\s+from\s+[a-z_]|;\s*insert\s+into\s+[a-z_]|\bwith\s+[a-z_][a-z0-9_]*\s+as\s*\(\s*(?:delete|update|insert)\s+|\b(?:query_to_xml|dblink(?:_connect|_exec)?|pg_read_file|lo_(?:import|export)|xp_cmdshell|load_file|into\s+outfile)\s*\(|\bwaitfor\s+delay\b|\bpg_sleep\s*\(|\bsleep\s*\(\s*\d+\s*\)|\$(?:where|ne|gt|gte|lt|lte|regex|function|expr)\b)/i;
+const COOKIE_XSS_RE = /(?:<\s*script\b|javascript\s*:|\bon(?:error|load|toggle|click|mouseover)\s*=)/i;
 const PATH_TRAVERSAL_RE = /(?:\.\.[\/\\]|%2e%2e(?:%2f|%5c|\/|\\)|%252e%252e)/i;
 const CMDI_VECTOR_RE = /(?:;\s*(?:cat|curl|wget|bash|sh|python|nc|id|whoami|uname)\b|\$\(\s*(?:whoami|id|uname|cat|curl|wget|bash|sh|ls|nc|python|perl|php)\b|`\s*(?:whoami|id|uname|cat|curl|wget|bash|sh|ls|nc|python|perl|php)\b[^`]*`)/i;
 const SSTI_VECTOR_RE = /(?:\{\{\s*\d+\s*[*+\-/]\s*\d+\s*\}\}|\$\{\s*\d+\s*[*+\-/]\s*\d+\s*\}|\{\{[^}]{0,120}(?:__class__|__mro__|__subclasses__|__globals__|__builtins__|cycler|joiner|lipsum|config\.items)[^}]*\}\})/i;
@@ -303,6 +304,10 @@ function scanUniversalRamVectors(url, headers, jsonKeys, rawBodyStr = '') {
     return { hit: true, reason: 'PATH_TRAVERSAL_VECTOR', status: 403 };
   }
   if (SQL_NOSQL_VECTOR_RE.test(decodedUrl)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+  if (String(url || '').includes('/*')) {
+    const collapsedUrl = canonicalizeSecurityText(String(url || '').replace(/\/\*[\s\S]*?\*\//g, '')).value;
+    if (SQL_NOSQL_VECTOR_RE.test(collapsedUrl)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+  }
   if (CMDI_VECTOR_RE.test(decodedUrl)) return { hit: true, reason: 'COMMAND_INJECTION_VECTOR', status: 403 };
   if (SSTI_VECTOR_RE.test(decodedUrl)) return { hit: true, reason: 'SSTI_VECTOR', status: 403 };
   if (XXE_VECTOR_RE.test(decodedUrl)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
@@ -312,6 +317,10 @@ function scanUniversalRamVectors(url, headers, jsonKeys, rawBodyStr = '') {
     if (XXE_VECTOR_RE.test(boundedBody)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
     const decodedBody = canonicalizeSecurityText(boundedBody).value;
     if (SQL_NOSQL_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+    if (boundedBody.includes('/*')) {
+      const collapsedBody = canonicalizeSecurityText(boundedBody.replace(/\/\*[\s\S]*?\*\//g, '')).value;
+      if (SQL_NOSQL_VECTOR_RE.test(collapsedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+    }
     if (CMDI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'COMMAND_INJECTION_VECTOR', status: 403 };
     if (SSTI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SSTI_VECTOR', status: 403 };
     if (XXE_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
@@ -367,6 +376,11 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
   if (isStaticOrPreflight(method, rawPath)) {
     return { allowed: true, action: 'allow', status: 200, body: null };
   }
+
+  // Ephemeral cookie value scan (high-confidence SQLi/XSS only) before stripping Cookie header
+  const rawCookieHeader = typeof body?.headers?.cookie === 'string'
+    ? body.headers.cookie
+    : (typeof body?.headers?.Cookie === 'string' ? body.headers.Cookie : '');
 
   // Strip Authorization / Cookie / Set-Cookie immediately
   const { headers } = sanitizeInboundHeaders(body?.headers);
@@ -479,9 +493,11 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
   }
 
   // 5. L22 Surface Lifecycle (Auto-dark prod docs/introspection) & L10 Locked Shadow Routes
+  let decodedPathname = pathname;
+  try { decodedPathname = decodeURIComponent(pathname); } catch {}
   const surface = evaluateSurfaceLifecycle({
     nodeEnv: policy.environment || 'production',
-    pathname,
+    pathname: decodedPathname,
     isGraphqlIntrospection: typeof headers['x-graphql-operation-name'] === 'string' && /introspection/i.test(headers['x-graphql-operation-name'])
   });
   if (!surface.allowed) {
@@ -522,6 +538,16 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     const ramScan = scanUniversalRamVectors(rawPath, headers, body?.jsonKeys, rawBodyStr);
     if (ramScan.hit) {
       return finalizeDecision({ allowed: false, action: 'block', status: ramScan.status, responseBody: { error: 'Blocked', code: ramScan.reason }, reason: ramScan.reason, tier: 'TIER_2' });
+    }
+    if (rawCookieHeader) {
+      const cookieSample = rawCookieHeader.slice(0, 4096);
+      const decodedCookie = canonicalizeSecurityText(cookieSample).value;
+      const collapsedCookie = cookieSample.includes('/*')
+        ? canonicalizeSecurityText(cookieSample.replace(/\/\*[\s\S]*?\*\//g, '')).value
+        : decodedCookie;
+      if (SQL_NOSQL_VECTOR_RE.test(decodedCookie) || SQL_NOSQL_VECTOR_RE.test(collapsedCookie) || COOKIE_XSS_RE.test(decodedCookie)) {
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'COOKIE_INJECTION_VECTOR' }, reason: 'COOKIE_INJECTION_VECTOR', tier: 'TIER_2' });
+      }
     }
 
     // AI / LLM Prompt Injection, Encoded Secret Exfil & Markdown Exfil Guard
@@ -600,7 +626,7 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
       ),
       raceWithTimeout(
         isActorBackedOff(project.id, `ip:${clientIp}`, clientIp),
-        500,
+        650,
         { blocked: false }
       ),
       (policy.threatFeedEnabled !== false && policy.blockDatacenterAsn === true)

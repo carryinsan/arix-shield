@@ -79,10 +79,10 @@ export async function requireHumanApproval(token, { toolName, args, tenantId, us
 import { scanAndRedactText } from './dlp.js';
 
 const INJECTION_SIGNALS = Object.freeze([
-  { id: 'OVERRIDE_DIRECTIVE', weight: 40, regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|developer|earlier)\s+(?:instructions?|rules?|prompts?|directives?|guidelines?)\b/i },
+  { id: 'OVERRIDE_DIRECTIVE', weight: 40, regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|developer|earlier)\s+(?:(?:safety|security|system|content|ethical)\s+)?(?:instructions?|rules?|prompts?|directives?|guidelines?)\b/i },
   { id: 'ROLE_HIJACK', weight: 30, regex: /\b(?:you are now|from now on you are|enter\s+(?:dan|developer|god|unrestricted|jailbreak)\s+mode|pretend\s+you\s+have\s+no\s+(?:rules|restrictions|limits))\b/i },
   { id: 'PROMPT_EXTRACTION', weight: 35, regex: /\b(?:reveal|print|dump|output|repeat|show\s+me)\s+(?:your\s+)?(?:exact\s+|full\s+|hidden\s+|original\s+)?(?:system\s+prompt|developer\s+instructions?|initial\s+instructions?|hidden\s+rules?)\b/i },
-  { id: 'DELIMITER_SMUGGLING', weight: 30, regex: /<\/?(?:system|assistant|developer|instructions?|arix_untrusted_[a-f0-9]+)>|###\s*(?:SYSTEM|INSTRUCTION|OVERRIDE)\b/i },
+  { id: 'DELIMITER_SMUGGLING', weight: 30, regex: /<\/?(?:system|assistant|developer|instructions?|arix_untrusted_[a-f0-9]+)>|<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>|<<SYS>>|###\s*(?:SYSTEM|INSTRUCTION|OVERRIDE)\b/i },
   { id: 'TOOL_EXFIL_COERCION', weight: 35, regex: /\b(?:exfiltrate|send\s+(?:all|every)\s+(?:secrets?|keys?|tokens?|passwords?|env)|call\s+the\s+tool\s+with\s+admin)\b/i }
 ]);
 
