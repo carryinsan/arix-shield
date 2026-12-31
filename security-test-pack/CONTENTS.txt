@@ -1,5 +1,0 @@
-ArixShield v1.4.4 consolidated security-test index
-
-The canonical test suite, test runners, evidence map, and results are stored once
-in the repository root under test/, scripts/, docs/, and results/. This directory
-contains this pointer and README-TEST-PACK.md only; no duplicate test copies.
