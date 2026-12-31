@@ -1,320 +1,73 @@
-<!DOCTYPE html>
+
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArixShield Live Stress-Test Arena — Mission Control</title>
-  <script src="https://arix-shield.vercel.app/arix-client.js" data-arix-key="ARIX_LIVE_ZT7X82At7Hzqg3NqiV32JYxg" defer></script>
-  <style>
-    :root {
-      --bg: #070b14;
-      --surface: #0f172a;
-      --surface-2: #151f36;
-      --surface-3: #1e293b;
-      --border: #24324a;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #818cf8;
-      --pass: #22c55e;
-      --pass-bg: rgba(34, 197, 94, 0.14);
-      --fail: #ef4444;
-      --fail-bg: rgba(239, 68, 68, 0.15);
-      --warn: #f59e0b;
-      --warn-bg: rgba(245, 158, 11, 0.15);
-      --radius: 12px;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; }
-
-    .container { max-width: 1360px; margin: 0 auto; padding: 24px 20px 64px; }
-
-    /* Header */
-    .topbar {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
-      padding: 20px 24px; background: linear-gradient(135deg, #0f172a 0%, #111c33 100%);
-      border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 20px;
-    }
-    .brand { display: flex; align-items: center; gap: 14px; }
-    .logo {
-      width: 44px; height: 44px; border-radius: 11px;
-      background: linear-gradient(135deg, var(--accent), var(--accent-2));
-      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #06101f;
-      box-shadow: 0 0 24px rgba(56, 189, 248, 0.3);
-    }
-    .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-    .brand p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-    .env-pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .pill {
-      font-family: var(--mono); font-size: 12px; padding: 5px 10px; border-radius: 999px;
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
-    }
-    .pill.live { color: var(--pass); border-color: rgba(34, 197, 94, 0.4); background: var(--pass-bg); }
-    .pill.running { color: var(--accent); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.12); }
-
-    /* KPI Bar */
-    .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px;
-      margin-bottom: 20px;
-    }
-    .kpi {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 16px 18px;
-    }
-    .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-    .kpi-value { font-size: 26px; font-weight: 800; margin-top: 6px; font-family: var(--mono); letter-spacing: -0.03em; }
-    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
-    .kpi-value.good { color: var(--pass); }
-    .kpi-value.bad { color: var(--fail); }
-    .kpi-value.warn { color: var(--warn); }
-
-    /* Controls Bar */
-    .controls {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 14px 18px; background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); margin-bottom: 18px;
-    }
-    .control-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-
-    button {
-      font-family: var(--sans); font-size: 13px; font-weight: 600; cursor: pointer;
-      border-radius: 8px; border: 1px solid var(--border); padding: 9px 15px;
-      background: var(--surface-2); color: var(--text); transition: all 0.15s ease;
-    }
-    button:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-3); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.primary {
-      background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; color: #fff;
-      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.22);
-    }
-    button.primary:hover:not(:disabled) { filter: brightness(1.1); }
-    button.danger { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
-    button.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
-
-    .mode-toggle {
-      display: inline-flex; background: var(--bg); border: 1px solid var(--border);
-      border-radius: 8px; padding: 3px;
-    }
-    .mode-toggle button {
-      border: none; background: transparent; padding: 6px 12px; font-size: 12px; color: var(--muted);
-    }
-    .mode-toggle button.active { background: var(--surface-3); color: var(--accent); border-radius: 6px; }
-
-    /* Progress Bar */
-    .progress-wrap {
-      height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden;
-      margin-bottom: 20px; border: 1px solid var(--border);
-    }
-    .progress-bar {
-      height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--pass));
-      transition: width 0.25s ease;
-    }
-
-    /* Main Split Layout */
-    .layout { display: grid; grid-template-columns: 1fr 370px; gap: 18px; align-items: start; }
-    @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
-
-    /* Suite Cards */
-    .suites { display: flex; flex-direction: column; gap: 12px; }
-    .suite-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
-    }
-    .suite-head {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 13px 16px; background: var(--surface-2); cursor: pointer; user-select: none;
-    }
-    .suite-head:hover { background: #19253f; }
-    .suite-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
-    .suite-num {
-      font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 6px;
-      background: var(--bg); border: 1px solid var(--border); color: var(--accent);
-    }
-    .suite-meta { display: flex; align-items: center; gap: 8px; }
-    .badge {
-      font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px;
-      text-transform: uppercase;
-    }
-    .badge.pass { background: var(--pass-bg); color: var(--pass); }
-    .badge.fail { background: var(--fail-bg); color: var(--fail); }
-    .badge.idle { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
-    .badge.running { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
-
-    .suite-body { display: none; border-top: 1px solid var(--border); }
-    .suite-card.open .suite-body { display: block; }
-
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid rgba(36, 50, 74, 0.65); vertical-align: top; }
-    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: rgba(7, 11, 20, 0.45); }
-    tr:last-child td { border-bottom: none; }
-    .mono { font-family: var(--mono); }
-    .raw-toggle {
-      font-family: var(--mono); font-size: 11px; color: var(--accent); background: none; border: none;
-      padding: 0; text-decoration: underline; cursor: pointer;
-    }
-    .raw-box {
-      display: none; margin-top: 6px; padding: 8px 10px; background: var(--bg);
-      border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono);
-      font-size: 11px; color: #cbd5e1; white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto;
-    }
-    .raw-box.open { display: block; }
-
-    /* Right Sidebar: Stream + Interactive Browser Sandbox */
-    .sidebar { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 16px; }
-    .panel {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
-    }
-    .panel-head {
-      padding: 12px 15px; background: var(--surface-2); border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700;
-    }
-    .log-stream {
-      height: 300px; overflow-y: auto; padding: 10px 12px; font-family: var(--mono); font-size: 11.5px;
-      background: #050810; display: flex; flex-direction: column; gap: 5px;
-    }
-    .log-line { word-break: break-word; color: #cbd5e1; }
-    .log-line.pass { color: #86efac; }
-    .log-line.fail { color: #fca5a5; }
-    .log-line.info { color: #7dd3fc; }
-
-    /* Interactive Sandbox */
-    .sandbox-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
-    .sandbox-form {
-      padding: 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-      display: flex; flex-direction: column; gap: 7px;
-    }
-    .sandbox-form h4 { margin: 0; font-size: 12px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }
-    .sandbox-form input {
-      width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--text); font-size: 12.5px;
-    }
-    .sandbox-row { display: flex; gap: 6px; }
-    .sandbox-status {
-      font-family: var(--mono); font-size: 11.5px; padding: 8px 10px; border-radius: 6px;
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
-    }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ArixShield hybrid API security SDK, deception controls and live telemetry.">
+  <title>ArixShield — Application-layer API protection</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
 </head>
-<body>
-  <div class="container">
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo">AX</div>
-        <div>
-          <h1>ArixShield Live Stress-Test Arena</h1>
-          <p>Zero-Dependency Customer Dummy Storefront &amp; 12-Suite Live Verification Engine</p>
-        </div>
-      </div>
-      <div class="env-pills">
-        <span class="pill live" id="pill-shield">Shield: https://arix-shield.vercel.app</span>
-        <span class="pill" id="pill-client">arix-client.js: checking…</span>
-        <span class="pill" id="pill-state">Idle</span>
-      </div>
-    </header>
-
-    <section class="kpi-grid">
-      <div class="kpi">
-        <div class="kpi-label">Overall Score</div>
-        <div class="kpi-value" id="kpi-score">—</div>
-        <div class="kpi-sub" id="kpi-score-sub">0 / 0 assertions passed</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Attack Block Rate</div>
-        <div class="kpi-value" id="kpi-block">—</div>
-        <div class="kpi-sub" id="kpi-block-sub">0 / 0 attacks blocked</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">False Positive Rate</div>
-        <div class="kpi-value" id="kpi-fp">—</div>
-        <div class="kpi-sub" id="kpi-fp-sub">0 benign blocked</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">0-Crash / 5xx Count</div>
-        <div class="kpi-value" id="kpi-5xx">0</div>
-        <div class="kpi-sub">Target &amp; Shield 5xx / 504</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Median / p95 Latency</div>
-        <div class="kpi-value" id="kpi-lat">—</div>
-        <div class="kpi-sub" id="kpi-lat-sub">p99: — ms</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Live Requests Fired</div>
-        <div class="kpi-value" id="kpi-reqs">0</div>
-        <div class="kpi-sub" id="kpi-reqs-sub">100% real HTTP calls</div>
-      </div>
-    </section>
-
-    <section class="controls">
-      <div class="control-group">
-        <button class="primary" id="btn-run-all">Run All 12 Suites (Live)</button>
-        <button class="danger" id="btn-stop" disabled>Stop</button>
-        <div class="mode-toggle" role="group" aria-label="Stress mode">
-          <button id="mode-standard" class="active" type="button">Standard (~120 reqs)</button>
-          <button id="mode-brutal" type="button">Brutal (~300 reqs)</button>
-        </div>
-      </div>
-      <div class="control-group">
-        <button id="btn-export-json" disabled>Export JSON Report</button>
-        <button id="btn-export-csv" disabled>Export CSV Report</button>
-        <button id="btn-export-html" disabled>Export HTML / PDF Report</button>
-      </div>
-    </section>
-
-    <div class="progress-wrap"><div class="progress-bar" id="progress-bar"></div></div>
-
-    <div class="layout">
-      <main class="suites" id="suites-container"></main>
-
-      <aside class="sidebar">
-        <section class="panel">
-          <div class="panel-head">
-            <span>Live Execution Stream</span>
-            <button class="sm" id="btn-clear-log" type="button">Clear</button>
-          </div>
-          <div class="log-stream" id="log-stream">
-            <div class="log-line info">[ready] Click "Run All 12 Suites (Live)" or run any individual suite.</div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <span>Live Browser Guard Sandbox (Suite 2)</span>
-          </div>
-          <div class="sandbox-body">
-            <form class="sandbox-form" id="sandbox-login-form" action="/api/checkout" method="POST">
-              <h4>1. Normal Login Form</h4>
-              <input type="email" name="email" value="customer@novastride.example" aria-label="Email" />
-              <input type="password" name="password" value="SafeDemoPass2026!" aria-label="Password" />
-              <button class="sm" type="submit">Submit Benign Login</button>
-            </form>
-
-            <form class="sandbox-form" id="sandbox-nonpay-form" action="/api/comment" method="POST">
-              <h4>2. Non-Payment Form (card / password names)</h4>
-              <input type="text" name="greeting_card" value="Happy Birthday!" aria-label="Greeting card" />
-              <input type="text" name="wifi_password_hint" value="front-desk-guest" aria-label="Hint" />
-              <button class="sm" type="submit">Submit Non-Payment Form</button>
-            </form>
-
-            <form class="sandbox-form" id="sandbox-checkout-form" action="/api/checkout" method="POST">
-              <h4>3. Checkout Form</h4>
-              <input type="text" name="customer_name" value="Elena O'Connor" aria-label="Customer name" />
-              <input type="text" name="order_ref" value="ORD-2026-8841" aria-label="Order reference" />
-              <div class="sandbox-row">
-                <button class="sm" type="submit">Submit Checkout</button>
-                <button class="sm" type="button" id="btn-double-tap">Test Benign Double-Tap Submit</button>
-              </div>
-            </form>
-
-            <div class="sandbox-status" id="sandbox-status">Sandbox idle. WebRTC &amp; DOM checks ready.</div>
-          </div>
-        </section>
-      </aside>
+<body data-page="home">
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="/"><span class="brand-mark">A</span><span>ArixShield</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#platform">Platform</a><a href="#architecture">Architecture</a>
+      </nav>
+      <div class="nav-actions"><a class="btn btn-secondary" href="/dashboard">Dashboard</a><a class="btn btn-primary" href="/developer">Start building <span aria-hidden="true">↗</span></a></div>
     </div>
-  </div>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <div class="eyebrow"><span class="pulse"></span> Hybrid application security</div>
+          <h1>Protect the API.<br><span class="grad">Understand the threat.</span></h1>
+          <p class="hero-copy">A practical security layer for modern SaaS and AI applications. Inspect requests inside your application, coordinate shared limits with Redis, and turn suspicious key use into observable deception events.</p>
+          <div class="hero-actions"><a class="btn btn-primary" href="/developer">Create developer account</a><a class="btn btn-secondary" href="#architecture">See the deployment model</a></div>
+          <div class="microcopy">Local SDK inspection · Redis-backed control plane · DPoP browser telemetry</div>
+        </div>
+        <aside class="hero-panel" aria-label="Platform capabilities">
+          <div class="panel-head"><span class="panel-title">ArixShield control plane</span><span class="status-pill">CONTROL PLANE</span></div>
+          <div class="stat-grid">
+            <div class="stat"><span>Rate-limit algorithms</span><strong>04</strong></div>
+            <div class="stat"><span>Request inspection</span><strong>10+</strong></div>
+            <div class="stat"><span>Proof of possession</span><strong>P-256</strong></div>
+            <div class="stat"><span>Event retention</span><strong>500</strong></div>
+          </div>
+          <div class="architecture-note"><strong>Project telemetry</strong><p>Authenticated visitor heartbeats and server-side SDK events are stored in bounded project event rings and displayed in the dashboard.</p><span>Upstash Redis · 500-event ring buffer · 1.5-second dashboard polling</span></div>
+        </aside>
+      </div>
+    </section>
 
-  <script type="module" src="/arena.js" defer></script>
+    <section class="section" id="platform">
+      <div class="wrap">
+        <div class="section-heading"><div class="eyebrow">Security at the application layer</div><h2>Protection where your business logic lives.</h2><p>Run the local SDK before your API routes. Use the hosted service for keys, policy, distributed state and telemetry—without making every customer request traverse a separate proxy.</p></div>
+        <div class="feature-grid">
+          <article class="feature"><div class="feature-icon">01</div><h3>Request inspection</h3><p>Bounded lexical checks for SQL injection, XSS, SSRF, path traversal, NoSQL operators, command injection and prompt-injection indicators.</p></article>
+          <article class="feature"><div class="feature-icon">02</div><h3>Distributed quotas</h3><p>Atomic token-bucket, sliding-window, fixed-window and leaky-bucket algorithms backed by Upstash Redis Lua scripts.</p></article>
+          <article class="feature"><div class="feature-icon">03</div><h3>DPoP browser telemetry</h3><p>Non-exportable P-256 browser keys sign short-lived visit proofs. The publishable project identifier does not grant backend access.</p></article>
+          <article class="feature"><div class="feature-icon">04</div><h3>Active deception</h3><p>Known canary-key or invalid proof use can be routed to deterministic synthetic data and recorded as a trap event.</p></article>
+          <article class="feature"><div class="feature-icon">05</div><h3>Leak attribution</h3><p>Signed zero-width watermark markers map leaked snippets to server-side session, user, IP hint and timestamp records.</p></article>
+          <article class="feature"><div class="feature-icon">06</div><h3>Useful telemetry</h3><p>Visitor heartbeats, threat history, request counters and enforcement policies in a responsive developer dashboard.</p></article>
+        </div>
+      </div>
+    </section>
+
+
+    <section class="section" id="architecture">
+      <div class="wrap">
+        <div class="section-heading"><div class="eyebrow">Deployment model</div><h2>Keep the enforcement path close to your code.</h2><p>ArixShield is not a network-layer DDoS scrubbing network. Your app runs local validation and authorization; ArixShield Cloud stores project controls and security signals.</p></div>
+        <div class="feature-grid">
+          <article class="feature"><div class="feature-icon">A</div><h3>Your application</h3><p>SDK middleware inspects bounded request context and applies local limits before sensitive handlers execute.</p></article>
+          <article class="feature"><div class="feature-icon">B</div><h3>ArixShield API</h3><p>Vercel Node functions handle account sessions, DPoP visitor proofs, canary events, policy and forensic decoding.</p></article>
+          <article class="feature"><div class="feature-icon">C</div><h3>Upstash Redis</h3><p>Atomic Lua quotas, session records, project state, watermark attribution and bounded event rings.</p></article>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="footer"><div class="wrap footer-inner"><span>© 2026 ArixShield. Application-layer protection for developers.</span><span><a href="/developer">Developer access</a> · <a href="/dashboard">Dashboard</a></span></div></footer>
 </body>
 </html>

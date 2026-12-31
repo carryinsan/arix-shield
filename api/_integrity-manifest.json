@@ -1,0 +1,630 @@
+{
+  "schema": "arixshield.integrity.v1",
+  "algorithm": "SHA-256",
+  "generatedAt": "deterministic",
+  "fileCount": 155,
+  "rootDigest": "0bdf74d91710dde4b3fdad0ab0e17aee552d1703a0c6e7fa479a72e8c0362bae",
+  "files": [
+    {
+      "path": "api/_lib/abuse.js",
+      "sha256": "f78fdff3e314ddfb683f6b05dec882bc3e5247e0242a8eee4583454097bddd00"
+    },
+    {
+      "path": "api/_lib/adaptive-defense.js",
+      "sha256": "c7e94ddb452c1dc0fcad71ebc4f373dfccee808e788f52ba6940ac3e24f608ff"
+    },
+    {
+      "path": "api/_lib/ai-guard.js",
+      "sha256": "8b07f85e9a02440d4ea1f595a4a289b26bef5d13ce696a979116631c43799844"
+    },
+    {
+      "path": "api/_lib/alerts.js",
+      "sha256": "e9431d4928d92a066d82c90290189daf0be6bd888c6304d3202616aa3ba7fb7d"
+    },
+    {
+      "path": "api/_lib/analytics.js",
+      "sha256": "4ae95516f39eee14c22f66d56b7069eeec0c358bcdafc72846a7b57dd2c5daa5"
+    },
+    {
+      "path": "api/_lib/audit-ratchet.js",
+      "sha256": "c466596797f305a498b7def0dc7e2df736465873a52be833239d07b456c3de01"
+    },
+    {
+      "path": "api/_lib/audit.js",
+      "sha256": "4ae8b1e275233372c249087e8f3eba4feff2dff7b5fb73b74099b9147371b36c"
+    },
+    {
+      "path": "api/_lib/authorization.js",
+      "sha256": "4cdadcd6a1d3711e83892e0f59effb7665e98d910e9194089bdcd811eb8b5dfd"
+    },
+    {
+      "path": "api/_lib/bot-intel.js",
+      "sha256": "30b5a0dc84b0a927c176bc520f12adb78c48e7df52c2948e08d046bbffa5ea62"
+    },
+    {
+      "path": "api/_lib/bounded-replay-cache.js",
+      "sha256": "d81a2a565ff2541042b82b55a6c3047163ea87ad313933714af7196d37739ee3"
+    },
+    {
+      "path": "api/_lib/breach-filter.js",
+      "sha256": "88c7c14804968675fd482c67c95292511a0d1ab1064224f4724438246de519a0"
+    },
+    {
+      "path": "api/_lib/cidr.js",
+      "sha256": "9de4d019db5550cffa4adfc9b97ed97bb63d78974aba547b23f3311d5e8cb128"
+    },
+    {
+      "path": "api/_lib/circuit-breaker.js",
+      "sha256": "a10e862b0f949927b43db9819c99ec5d04750112119af32dad1fdd997a21845d"
+    },
+    {
+      "path": "api/_lib/cloud-inspect.js",
+      "sha256": "5899c06f930f4d7c87c0c1f30e0849c0cf6ee26859009850c256f303dbc333d2"
+    },
+    {
+      "path": "api/_lib/config-compiler.js",
+      "sha256": "6ec27e8792486b229c07d5e012e5b71f947ec926a0353af448f12c598c0945a2"
+    },
+    {
+      "path": "api/_lib/conservation-guard.js",
+      "sha256": "19c3d77d5ba4abcd12d7468dbc7f5ba7c667d38daf4f2686ac68a2f637c062a6"
+    },
+    {
+      "path": "api/_lib/control-plane-guard.js",
+      "sha256": "6e2b8d3c57d7d7a9df6bfd6b56203f2d12a8f3b73c385c16daf72801bfc63fa9"
+    },
+    {
+      "path": "api/_lib/crypto-trap.js",
+      "sha256": "d9af420e6397f551033e4605e750e1324a27840d9228f3cae7e7796812b27d54"
+    },
+    {
+      "path": "api/_lib/db-guard.js",
+      "sha256": "fb78ecfd517c8f50f9d1998f1b54aaa076c5245e7f084254394aa59e363446db"
+    },
+    {
+      "path": "api/_lib/db.js",
+      "sha256": "a91ca3508a7b5eaef993ffd1d2904cc030f0cd72412267dab4dbceae4d03c360"
+    },
+    {
+      "path": "api/_lib/deployment-attestation.js",
+      "sha256": "4084cc3a512ce1dc6be3f7ad3a103283b100a9a1962c63a0b8e107f7ca8904fd"
+    },
+    {
+      "path": "api/_lib/disposable-email.js",
+      "sha256": "52978b915b6235ab39e6c1eeb1763e6d713d9d17fba7f1bc107f6fb581320e4a"
+    },
+    {
+      "path": "api/_lib/dlp.js",
+      "sha256": "40b5fbd0daba0f6689fa24be66d891c8275205ef5c4f3ee06956dc687d17c992"
+    },
+    {
+      "path": "api/_lib/dr-backup.js",
+      "sha256": "8bede1a4de4cdb6641b363d9629a097ad0b0837b68fc1a97a90e5314699f8a39"
+    },
+    {
+      "path": "api/_lib/drr-scheduler.js",
+      "sha256": "61e3f2c67f818033c3848cb470d435fc01b88c5c5618cbb952b96680fb55f67e"
+    },
+    {
+      "path": "api/_lib/edge-clearance.js",
+      "sha256": "fe09af34edd523daaaa29d5e03a023a30e007adf3ab4ebd5f06ad1ea03debbeb"
+    },
+    {
+      "path": "api/_lib/error-surface.js",
+      "sha256": "b9f3dda9508aa27bf82f445deadf3a3ce0323d78507d6698fd51fc37946b6945"
+    },
+    {
+      "path": "api/_lib/file-security.js",
+      "sha256": "c7639ab3296101c3957bb78004ec9972a71bee5a63cf239eee99b1b723ea60aa"
+    },
+    {
+      "path": "api/_lib/host-attestation.js",
+      "sha256": "8d870b436bc62d07a07a9ff195ae82e6a3349e1f17c37f00782f0f9043918673"
+    },
+    {
+      "path": "api/_lib/http.js",
+      "sha256": "83bc52019df7175b7a12e9373158505d66cdbde560cd0f29b0a153f5c4f290ff"
+    },
+    {
+      "path": "api/_lib/idempotency.js",
+      "sha256": "b461232f591803f2c5575d3f967f79dce88e0bc6c023d79a59666f869213fb2c"
+    },
+    {
+      "path": "api/_lib/identity-risk.js",
+      "sha256": "e4e49847404dd1461cc54c4f4b03b28500f8fa380a16fc64cf7a7e2f282aa85f"
+    },
+    {
+      "path": "api/_lib/integrity.js",
+      "sha256": "03ce0f2b061e86f04cc60a93549768f355643f99d31e9c386d83399b287e685b"
+    },
+    {
+      "path": "api/_lib/kms.js",
+      "sha256": "2b6b4eade081805aeffcbb7cfd04c84b3f73691bc88edd15498d5df49d7eddbc"
+    },
+    {
+      "path": "api/_lib/mfa.js",
+      "sha256": "b3d835a477d803a2069262c66a29131098c35a5806de6c5029f324bd7ddab208"
+    },
+    {
+      "path": "api/_lib/origin-lock.js",
+      "sha256": "bde3b02ae8e689e4e4cf45d0713d2c76020f03290075482878ecc579a4a3c888"
+    },
+    {
+      "path": "api/_lib/password-policy.js",
+      "sha256": "76bf442c0116d7287ed5b4b2d8fdc6423b3e2d10c19dec95428d94b73132eb43"
+    },
+    {
+      "path": "api/_lib/perimeter-layers.js",
+      "sha256": "7863140da28ac136d3b7d0ecfc353a888d328bfabe620ad6337a65137972a02c"
+    },
+    {
+      "path": "api/_lib/positive-contract.js",
+      "sha256": "5ea6687f6c969e9429e33e643d3e07e8b0ae93b14939966efbe6a3c36ced86ab"
+    },
+    {
+      "path": "api/_lib/postgres-rls.js",
+      "sha256": "3da02631d92a121d33a2b5895a5cc01a7a662faef1a3080e580384d2ec7d7c45"
+    },
+    {
+      "path": "api/_lib/recovery-codes.js",
+      "sha256": "534a7c60622c7c086f84f3445935a4547835e7766694d5340441a87ae0248ea6"
+    },
+    {
+      "path": "api/_lib/redis.js",
+      "sha256": "5932d3a0187b81756d912db4e9e783a4b24123cc7713349b97658439b380911e"
+    },
+    {
+      "path": "api/_lib/reputation.js",
+      "sha256": "4e7236d2a928320c07ea707db57758276c05b37bfb4afccb720260e9d28c0f40"
+    },
+    {
+      "path": "api/_lib/runtime-guard.js",
+      "sha256": "8c236c5eddc5c6cec51cf02b00c2d4fb792d5827c0b421f1800fe3ae3e3e413a"
+    },
+    {
+      "path": "api/_lib/runtime-membrane.js",
+      "sha256": "cbc3a898f1196becf221e27cadd8208681e22b930b52a09dd7dfc644438162b2"
+    },
+    {
+      "path": "api/_lib/schema.js",
+      "sha256": "61056eee96a76a8de6dfaef4d0331d850941290b53ad570714cdd72cfd60d69b"
+    },
+    {
+      "path": "api/_lib/security-constants.js",
+      "sha256": "2add6a91b1adc608fea281776fda2bace753cc118f3c3cefd8fecc942d6a763c"
+    },
+    {
+      "path": "api/_lib/security-self-test.js",
+      "sha256": "70c5244bb38be56c10e51ffd2d9e7d7bd69663016a61a1bcaf27db50362288bf"
+    },
+    {
+      "path": "api/_lib/session.js",
+      "sha256": "2e66ad2228efdc498f396acfd054c0f9ded469b5a01abc93ae7cdb7c8dbb989e"
+    },
+    {
+      "path": "api/_lib/soc-engine.js",
+      "sha256": "15718c4ecd2a67ded6b5d097d7ebf425e1078e2e546fe974e5413f66a2201772"
+    },
+    {
+      "path": "api/_lib/step-up.js",
+      "sha256": "7b42604f9178878c9b9275a96afd6781f86b65e38c4685be1cbc9e2ffc4d4d6f"
+    },
+    {
+      "path": "api/_lib/storyteller.js",
+      "sha256": "9aa709e1b3ec0c3e125f97b9fcd2e190c4d05f253b963f39be3766a4158b058a"
+    },
+    {
+      "path": "api/_lib/surface-guards.js",
+      "sha256": "30efa0f594aa939e35cf7e226bbc9cade73b84dda44df6491514dd1e803d4c84"
+    },
+    {
+      "path": "api/_lib/threat-intel.js",
+      "sha256": "af0fd71511826483fdbfcb4546dd39ed5eba4bd22b783e45a51f70fe4990db03"
+    },
+    {
+      "path": "api/_lib/vercel-handler.js",
+      "sha256": "b0b36cada6a3477923b5894f8db1262a9b49f7754d91b30733446401e94f45e2"
+    },
+    {
+      "path": "api/_lib/waf-engine.js",
+      "sha256": "4dd5cef99f4c87c89b30d6fb1310089297fec71ec355d6da3127039d7f0b29b0"
+    },
+    {
+      "path": "api/_lib/watermark.js",
+      "sha256": "eee0fe6853e420fcb9cc53cca584a9bb8f5d71d04bead1e3820dd0725f55fb21"
+    },
+    {
+      "path": "api/_lib/webauthn.js",
+      "sha256": "549dde883c602bc099addadbacaeea27a0e336596b5812c9d0da4de2d1a655e6"
+    },
+    {
+      "path": "api/auth.js",
+      "sha256": "4e9f4f4bdc9f65060119f294bcfaa29ca400e9c21bbb8fec75b077e9b049d7a5"
+    },
+    {
+      "path": "api/cron/analytics-flush.js",
+      "sha256": "ccc67dd9b146daa2417895a72cb8c95bf64b392d5796669672c34f01fc51d2de"
+    },
+    {
+      "path": "api/cron/audit-anchor.js",
+      "sha256": "03ad6a437fe27a7172a028ac568090fffbe595dcd6b1fd51046381e985af4c21"
+    },
+    {
+      "path": "api/cron/threat-feeds.js",
+      "sha256": "9a456affe9cd9d4848586dce9c07c71bcbfb680786219d8f4288c0dace9b49ec"
+    },
+    {
+      "path": "api/csp-report.js",
+      "sha256": "07a1490ecc73a8e36e51a06ede04cc14804682dd0c57b3d65e2ba80ab72f9f3d"
+    },
+    {
+      "path": "api/decode-leak.js",
+      "sha256": "c2cb195fff3eeeb6a2f7c4ec9a715ebe628c17dbb5f9ef62e71d1ade63128bf4"
+    },
+    {
+      "path": "api/github-webhook.js",
+      "sha256": "a0a5ccba23e3bdb844ee92b9886fec9e72f3c0d711e3e613cd921b108d1292df"
+    },
+    {
+      "path": "api/health.js",
+      "sha256": "0e9d93c7865c7163d5d1c844b573dfe2f93192d1542c2234163aa842c95c879d"
+    },
+    {
+      "path": "api/shield.js",
+      "sha256": "48caf40886602ef61376635f85b60f8b3ed0a23649640eabae9f2ac8cd7d87ee"
+    },
+    {
+      "path": "api/telemetry.js",
+      "sha256": "8374a6896adf806fc30e3793669265f6f8e19dd036b51b6bc3d1f6703e7874ca"
+    },
+    {
+      "path": "edge/gateway.mjs",
+      "sha256": "a7b2cf7d4346020ea3a48d340a974ee827077fff7af896fd47c0e0bd02c35fa2"
+    },
+    {
+      "path": "edge/healthcheck.mjs",
+      "sha256": "8b9f15748c7bb1e7d2749186903d9e9ebd02b9f39535d599956c08663a137764"
+    },
+    {
+      "path": "proxy-core.js",
+      "sha256": "ac2977a2ed3be3018395d1df0a355a0536c90f5a070dc20f8ca990e5a31ba9f1"
+    },
+    {
+      "path": "proxy.js",
+      "sha256": "d0c5f2b488a9133b8d6371944c4e92ac037dae986b23a96bae9e370c1c7a251f"
+    },
+    {
+      "path": "public/app.js",
+      "sha256": "b662e99578da5b319b9aab280d41ac33d77d248f6d7318f56e1b66106af23ceb"
+    },
+    {
+      "path": "public/arix-client.js",
+      "sha256": "54b5a7f6fdb75d7a9716e3bdd100be87bb9ab2f7d43f76bc38edbf5ae0c0c26a"
+    },
+    {
+      "path": "public/arix-local-ram-shield.mjs",
+      "sha256": "540f83bcb3f09e8bb95a98ab6f87e03946e57e3b00d74bc382286052776518c0"
+    },
+    {
+      "path": "public/dashboard.html",
+      "sha256": "bc88eece8637d689b87e648547c33e21dab31e018256ab834cf17ca69e9e5eb4"
+    },
+    {
+      "path": "public/developer.html",
+      "sha256": "1338ec50aaf51528ed2d3809055a95f970c57ae531ca3ba7ee131eea093196b2"
+    },
+    {
+      "path": "public/index.html",
+      "sha256": "a3486e88e0169eaa2ba81a52dbe66dcf422f22d354d2173ab2f4e8e45d109779"
+    },
+    {
+      "path": "public/origin-settings.js",
+      "sha256": "0e5853c9ae6287b0d23d078344d10ccec5e575f78d2fe10336fc208e5503fd89"
+    },
+    {
+      "path": "scripts/asvs-l3-verifier.mjs",
+      "sha256": "f0fcbf4ab4062b797e7ca0372b15c7e3c831a7d08b4ff5c66703b930d6bd00a9"
+    },
+    {
+      "path": "scripts/attest-host.mjs",
+      "sha256": "178327788ece5275f7b4c864d5aae9fdb456a2161a2209cd6b9ae6a4141d1a4d"
+    },
+    {
+      "path": "scripts/bootstrap-host.mjs",
+      "sha256": "fb0b4c97386f261ef87e7ff7bd875a532707cef489a71ae3a9488a72e58461ef"
+    },
+    {
+      "path": "scripts/build.mjs",
+      "sha256": "661a3db9d2a46acfc476e174726f44d31d790de6107b10d6c7fd85ce9d0903db"
+    },
+    {
+      "path": "scripts/check-openapi-coverage.mjs",
+      "sha256": "69cedb3de6d2d479dc304b8e16f6cf4d342004032af598172fe0198a26f5f880"
+    },
+    {
+      "path": "scripts/check.mjs",
+      "sha256": "7c2238c92683a4d3ad9f3d488716327d7ddf521127698882de9c7ac1dc53729f"
+    },
+    {
+      "path": "scripts/compile-breach-filter.mjs",
+      "sha256": "ec9f56e3c2176e069ec3cb9a06fc4da960ff9a3413e22094d433e2eb2791f3af"
+    },
+    {
+      "path": "scripts/compile-policy.mjs",
+      "sha256": "aa2c041efe6177861fd527583aa697c1d2c4657020590b93719997a78fdf5cda"
+    },
+    {
+      "path": "scripts/db-audit-ast.mjs",
+      "sha256": "4bd069f7d249dcf0ebc584125bff063fe37b4d6eb76f63e73f9e8d953782e4c4"
+    },
+    {
+      "path": "scripts/generate-clearance-keys.mjs",
+      "sha256": "b6118a5286cb69150365c12ccc6a7fb9bc10f283822c5f65e2456f76a5948452"
+    },
+    {
+      "path": "scripts/generate-egress-firewall.mjs",
+      "sha256": "01b5965b504fb1117d7f0baa48c24ad54ddf7c8b513d5dde01e5a559e8f52e9c"
+    },
+    {
+      "path": "scripts/generate-origin-keys.mjs",
+      "sha256": "b8b33a8a4daf5335d1a74f2552e794fc709f3a6872071e5b5800a47368ec8f1b"
+    },
+    {
+      "path": "scripts/generate-rls-policies.mjs",
+      "sha256": "e0e29ba1cc5e124ff12cf9138fe3b50c27952cd0b70b387793679a1d1138f2b9"
+    },
+    {
+      "path": "scripts/run-100k-lab.mjs",
+      "sha256": "610f42bb3e670eb73729025ba9c05d2ae8e4a6ebc4c77e9fcdbf20f36ce31ff3"
+    },
+    {
+      "path": "scripts/run-browser-farm.mjs",
+      "sha256": "39c4449ba6cd8e256456e25470c8658876a6d8eafa885f234ba9c3bcdd358dd5"
+    },
+    {
+      "path": "scripts/run-endurance.mjs",
+      "sha256": "a9b1c34a024747bebd879666d776d44acec88dc9dd1d30adc70a739af57a705c"
+    },
+    {
+      "path": "scripts/verify-audit-bundle.mjs",
+      "sha256": "a71b73bac643b2047259261847906484ae26d81f2d3bdf4117e5fe30521f90ca"
+    },
+    {
+      "path": "scripts/verify-invariants.mjs",
+      "sha256": "0a6dca1776e5311efda0317cb5d91b3593e25a015f2fffd159a2487388757f10"
+    },
+    {
+      "path": "sdk/bootstrap-lock.js",
+      "sha256": "895c7f3d2fd7163622455c6aeb422ee0321c37f690f90c78d5c8776fbdf3a9b9"
+    },
+    {
+      "path": "sdk/context-internal.js",
+      "sha256": "db45e39958a87d2e04eb8dba0b7853edfc6cc5248e3ca58151eba373116d8c87"
+    },
+    {
+      "path": "sdk/context.js",
+      "sha256": "4a4f637af4491c8b70711744517c26e5703a05ffa8742605d51c1525c5a9eaa1"
+    },
+    {
+      "path": "sdk/database-guard.js",
+      "sha256": "11b75cd35be5edfe08edf69a4c5655ec88daca666f1fc11b22e726648180e228"
+    },
+    {
+      "path": "sdk/egress-agent.js",
+      "sha256": "0a8a50c87b31321c5ff6dddc4d2afdb87bcfeab75b939ea43adee1351be39ab6"
+    },
+    {
+      "path": "sdk/identity.js",
+      "sha256": "9ba545034c0ad1d8c26744351f3d15fd6bd1d48f78440d72ef3a79e215723da8"
+    },
+    {
+      "path": "sdk/local-rate-limit.js",
+      "sha256": "1415d50a68adeab993128ff5739b6a7e39cd6aa6a8ef6c47e550a492d84868dd"
+    },
+    {
+      "path": "sdk/next.js",
+      "sha256": "371c0fdf068be81b0b9f498d062a3b4e75a2d896ca149eafe4e9a96135e4be85"
+    },
+    {
+      "path": "sdk/node.js",
+      "sha256": "cfb6a05a17ee35ada93feebb83663a33ad1e2d5b6023d25711b52da609e7786c"
+    },
+    {
+      "path": "sdk/process-egress-firewall.js",
+      "sha256": "f1f926dcbf3b1da68078731f1d0dab5cf2582b7c4b0989f2c2b78ab2ab8960f4"
+    },
+    {
+      "path": "sdk/register-egress-firewall.js",
+      "sha256": "a19a898bf1773ef3052af015d5d4b700716075e30dc6e0ec7536f7be53a96dd5"
+    },
+    {
+      "path": "sdk/runtime-hooks.js",
+      "sha256": "a442432c68a5ce92ded45ffa05dc22b353aa1e82675b99e59d6263f5ebe028ed"
+    },
+    {
+      "path": "sdk/runtime-loader.mjs",
+      "sha256": "ffb5af19daae8479c33eafea93b34e6b55e58e48fa8cb9ac7864dd8554a69e36"
+    },
+    {
+      "path": "sdk/safe-fetch.js",
+      "sha256": "d203dbdf6a217a5178b85e506264350cdd65764cb36443d5373ca56b10bf38cb"
+    },
+    {
+      "path": "sdk/security-runtime.js",
+      "sha256": "d423bc14edbf642e6e5269c72419ef013542fab7042f5fcfd169b1dfda03d93a"
+    },
+    {
+      "path": "state/replicated-state-server.mjs",
+      "sha256": "50e65fdcfb16d374ef3a96a6f8664e21ca0ae2f391bf7b6cf3eaefee5eb70f9c"
+    },
+    {
+      "path": "test/adaptive-self-healing.test.js",
+      "sha256": "b65e4092358e28eaa120f35c523d08ac74b39e5d5b0897755926a2572d40486f"
+    },
+    {
+      "path": "test/advanced-boundary-hardening.test.js",
+      "sha256": "f6c865172b60bbe62943e37991cf04ad6659deeabccc9a30dd9f6b587aa5254f"
+    },
+    {
+      "path": "test/adversarial-lab.test.js",
+      "sha256": "773797d9ad7541daa055f795ecd9c191d23ee99b5d1fbcbf30ab422d224b9117"
+    },
+    {
+      "path": "test/asvs-verifier.test.js",
+      "sha256": "b070c4fa0a7fc26f504477ad0c658fea3956bc8f92ad87d96971cd2c485315e9"
+    },
+    {
+      "path": "test/audit-11-regressions.test.js",
+      "sha256": "cae1f4a181a6fce94780e0f23d3443bd4399b44fa24a1bc4e342493e583b0547"
+    },
+    {
+      "path": "test/audit-latest-regressions.test.js",
+      "sha256": "3aa7aa3d277fcbf2e985b6f00696eef37177959fa5b2bd5583ba66a661a09385"
+    },
+    {
+      "path": "test/auth-recovery.test.js",
+      "sha256": "0fbf7fcb1ce595641d14e08ca1e381caf9a95daa448a445dd5dc5a4f78e8f5ca"
+    },
+    {
+      "path": "test/bot-risk-boundary.test.js",
+      "sha256": "5009c34b95abe5a60463bf7c9eefb56e318b533b5dc10d2a559aa3097e89dd28"
+    },
+    {
+      "path": "test/browser-farm-safety.test.js",
+      "sha256": "27098b00c2da12a3a6eb96c07ee931ccd32274cfd97b5113cf814a96bfdbf3a3"
+    },
+    {
+      "path": "test/bunker-and-zero-fp-upgrades.test.js",
+      "sha256": "7efe43afa9c8966207eacb5dfe00cc0c4038526504a458c4ede4faf3082eb584"
+    },
+    {
+      "path": "test/chat5-regressions.test.js",
+      "sha256": "589d7751e7373db44cac368517c61aefdcc81fe0b2028fe4b26c3f069513bdc5"
+    },
+    {
+      "path": "test/concurrency-network-chaos.test.js",
+      "sha256": "233b041a52022e0f466f2a5c5d02c86d97f628f05e2d18aae0dd57a7b7254e2d"
+    },
+    {
+      "path": "test/council-p0-p1-remediation.test.js",
+      "sha256": "7be942b6a7fff6ac37a3f1da8cf612985b9bfa42659f0dc788ae16b5b7924cb5"
+    },
+    {
+      "path": "test/crypto.test.js",
+      "sha256": "e1fc492b051e33b65616478c4a3e6178cd573ffd0d101bc6d48e6b8b2b53276c"
+    },
+    {
+      "path": "test/customer-record-encryption.test.js",
+      "sha256": "a033cb88186cb764485a4909eeaebd63c43ebd7ca0dae5727cd6a212a6836674"
+    },
+    {
+      "path": "test/dashboard-dom-bindings.test.js",
+      "sha256": "9faa4791fc978049cf7846db60ca6fe957e19e5e81dbf8bea4332bdca30a94b9"
+    },
+    {
+      "path": "test/edge-gateway.test.js",
+      "sha256": "6b02bbe741f2e16a4747d5fb3cf406d93ca12fd5ae1d6c3f6804e687f34917e2"
+    },
+    {
+      "path": "test/egress-preload.test.js",
+      "sha256": "0a71be604979a6988fca07e05bfbe4fa5862579ff39ffe404696217ef37e1868"
+    },
+    {
+      "path": "test/grounded-hardening.test.js",
+      "sha256": "63fcf5994fbc7b72285db77601d03cd795459c1a5f63cccd2dc17ebc8e3a9408"
+    },
+    {
+      "path": "test/hardening-26-layer-redteam.test.js",
+      "sha256": "7a73481e1fb1339ff84aadc7e370743b82bc2be433b7ccc332502d9da1fe75c4"
+    },
+    {
+      "path": "test/hardening-regressions.test.js",
+      "sha256": "4e3521bb59eec5cb80b490418137a6f63bc3679a27a32c103af1afc142beffa0"
+    },
+    {
+      "path": "test/host-attestation.test.js",
+      "sha256": "134877181c078363244a2a920649a015a6148ca0b63804f2512c9097accf3e9f"
+    },
+    {
+      "path": "test/http-parser-differential.test.js",
+      "sha256": "0c028099d618d25040e50b82c1abcbb7ca92eea0bbe3919e28444b95fb882e81"
+    },
+    {
+      "path": "test/independent-audit-followup.test.js",
+      "sha256": "b95278e95af1ce6826ecd964bc36cd937d34eab956d1aaa442f04e7dd1ed8906"
+    },
+    {
+      "path": "test/invariant-26-layer-architecture.test.js",
+      "sha256": "8fe2166f704b9ebd1663eb3b3994e56a018998ce3a01189553bec5636d11c5ee"
+    },
+    {
+      "path": "test/live-arena-five-bugs.test.js",
+      "sha256": "1fb03698074c0693e3b40032f800ddc06d8e3d7d411d0e3acdaa20b5f4485cf3"
+    },
+    {
+      "path": "test/local-rate-limit-isolation.test.js",
+      "sha256": "4f440ecce6a1ccb2f6b8771a418e3e583c6628e2896579227c42eff288736e5d"
+    },
+    {
+      "path": "test/new-domain-primitives.test.js",
+      "sha256": "6e498bf9d269024973578f268ac8f5729b34fde6782ec9e04e794bcbeb00c7e0"
+    },
+    {
+      "path": "test/postgres-rls.test.js",
+      "sha256": "6f0a85879241acaf0aa64ae6419d8c5b5842d70df6e1c0f846aee472be95eb71"
+    },
+    {
+      "path": "test/process-egress-firewall.test.js",
+      "sha256": "04c5c4c6a13d6040330cbbc5eb030611cdec5863ff47bb7ae2715faae5be77eb"
+    },
+    {
+      "path": "test/replay-cache-hardening.test.js",
+      "sha256": "db14c585db1f25f53486ce75be9e7a7002347563d1fae7857599523a9484823d"
+    },
+    {
+      "path": "test/runtime-invariants-25.test.js",
+      "sha256": "ed40f9ae6b4817a0fb5be7890905c7ac410947d0530a804c7ce83506c0d39e6f"
+    },
+    {
+      "path": "test/security-upgrades.test.js",
+      "sha256": "b6d9a0f6b0f1bc6baf79c2309821bcf698d25f3a89b36e413c36f47609787252"
+    },
+    {
+      "path": "test/security.test.js",
+      "sha256": "4ffed85599f87a9e96ae68ec4ea80d1133a43384d4aaf12b43f758546cf9647f"
+    },
+    {
+      "path": "test/stress-benchmark-verification.test.js",
+      "sha256": "ec0ddc2e4e4a5ccbd54bcf717c3249816c67523a6a48e29a676ddaca6ae8e5b7"
+    },
+    {
+      "path": "test/telemetry-policy-stepup.test.js",
+      "sha256": "75dce94f7de9a70c58d090e3c3700b14ed2da9234382c8c4766f5e0bb2175512"
+    },
+    {
+      "path": "test/ten-out-of-ten-hardening.test.js",
+      "sha256": "e472c805364910b4b079d99cd904b599bb94f3660dda86f68fff4422207caa0c"
+    },
+    {
+      "path": "test/tenant-isolation-attack-workflows.test.js",
+      "sha256": "92633a529572f1672da4f70074c6b86b94bf659787d577d88a240fd855f3ca8c"
+    },
+    {
+      "path": "test/unified-inspect-and-bundle.test.js",
+      "sha256": "dfee0374a8538f0a25a6071505279d3faa90267d78b49316df90736f09d0c3ee"
+    },
+    {
+      "path": "test/upgrades-2026-seven-gaps.test.js",
+      "sha256": "7d6942408635f0a5e58471e69558f5ada8d4e856ce8f39aa1e5fbe1104a9ce26"
+    },
+    {
+      "path": "test/vercel-routing-middleware.test.js",
+      "sha256": "b0344f878cfe447e56081297e69bce9b751c7760d2186ae1a6265ffb6f1463bb"
+    },
+    {
+      "path": "test/webauthn-enrollment-stepup.test.js",
+      "sha256": "892d93f57b3451e3a5203ee2158ab97847352aff87931d2e4023b9468c4a34b9"
+    }
+  ],
+  "signature": null
+}
