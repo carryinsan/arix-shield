@@ -9,7 +9,9 @@ const BLOCKED_COMMANDS = new Set([
 const BLOCKED_FUNCTIONS = new Set([
   'SET_CONFIG', 'PG_RELOAD_CONF', 'PG_TERMINATE_BACKEND', 'PG_CANCEL_BACKEND',
   'PG_READ_FILE', 'PG_READ_BINARY_FILE', 'PG_LS_DIR', 'PG_WRITE_FILE', 'LO_IMPORT',
-  'LO_EXPORT', 'DBLINK_CONNECT', 'DBLINK_EXEC'
+  'LO_EXPORT', 'DBLINK', 'DBLINK_CONNECT', 'DBLINK_EXEC',
+  'QUERY_TO_XML', 'QUERY_TO_XML_AND_XMLSCHEMA', 'CURSOR_TO_XML', 'CURSOR_TO_XMLSCHEMA',
+  'TABLE_TO_XML', 'TABLE_TO_XMLSCHEMA', 'SCHEMA_TO_XML', 'DATABASE_TO_XML'
 ]);
 const ALLOWED_START = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH', 'VALUES', 'EXPLAIN']);
 
@@ -35,6 +37,9 @@ function sqlTokens(source) {
   if (typeof source !== 'string' || !source.trim() || source.length > 1_000_000) {
     throw fail('ARIX_SQL_REJECTED', 'PostgreSQL query must be a non-empty string no larger than 1 MiB.');
   }
+  if (/\bU\s*&\s*"/i.test(source)) {
+    throw fail('ARIX_SQL_CONTROL_BLOCKED', 'PostgreSQL Unicode-escaped identifiers (U&"...") are blocked by the tenant guard.');
+  }
   const tokens = [];
   let semicolons = 0;
   for (let i = 0; i < source.length;) {
@@ -56,14 +61,25 @@ function sqlTokens(source) {
       if (depth) throw fail('ARIX_SQL_REJECTED', 'Unterminated SQL comment.');
       continue;
     }
+    if ((ch === 'E' || ch === 'e') && source[i + 1] === "'" && (i === 0 || !/[A-Za-z0-9_$]/.test(source[i - 1]))) {
+      i += 2;
+      let closed = false;
+      while (i < source.length) {
+        if (source[i] === '\\' && i + 1 < source.length) { i += 2; continue; }
+        if (source[i] === "'" && source[i + 1] === "'") { i += 2; continue; }
+        if (source[i] === "'") { i++; closed = true; break; }
+        i++;
+      }
+      if (!closed) throw fail('ARIX_SQL_REJECTED', 'Unterminated SQL escape string literal.');
+      continue;
+    }
     if (ch === "'") {
       i++;
       let closed = false;
       while (i < source.length) {
         if (source[i] === "'" && source[i + 1] === "'") { i += 2; continue; }
         if (source[i] === "'") { i++; closed = true; break; }
-        if (source[i] === '\\' && i + 1 < source.length) i += 2;
-        else i++;
+        i++;
       }
       if (!closed) throw fail('ARIX_SQL_REJECTED', 'Unterminated SQL string literal.');
       continue;

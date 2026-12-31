@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { inspectRequest } from './waf-engine.js';
+import { inspectRequest, canonicalizeSecurityText } from './waf-engine.js';
 import { validateInboundContentEncoding } from './runtime-membrane.js';
 import {
   createSlowAndLowGraph,
@@ -29,7 +29,7 @@ const HONEYPOT_PATHS = new Set([
   '/wp-login.php', '/xmlrpc.php', '/phpinfo.php', '/actuator/env',
   '/actuator/heapdump', '/server-status', '/.aws/credentials'
 ]);
-const PROTO_KEY_RE = /(?:^|[\s"'.,[\/{?&])(?:__proto__|constructor\.prototype|prototype)(?:$|[\s"'.,\]}=&\/])/i;
+const PROTO_KEY_RE = /(?:__proto__|constructor\s*(?:\.\s*prototype|\[\s*['"]?prototype['"]?\s*\])|\bprototype\s*(?:\[|\.))/i;
 const SQL_NOSQL_VECTOR_RE = /(?:\bunion\s+(?:all\s+)?select\b|\bor\s+1\s*=\s*1\b|\bwaitfor\s+delay\b|\bpg_sleep\s*\(|\bsleep\s*\(\s*\d+\s*\)|\$(?:where|ne|gt|gte|lt|lte|regex|function|expr)\b)/i;
 const PATH_TRAVERSAL_RE = /(?:\.\.[\/\\]|%2e%2e(?:%2f|%5c|\/|\\)|%252e%252e)/i;
 const VERIFIED_CRAWLER_UA_RE = /(?:Googlebot|Bingbot|Applebot|DuckDuckBot|Slackbot|Twitterbot|facebookexternalhit)/i;
@@ -103,7 +103,11 @@ export function extractRealClientIp(headers, fallbackIp = '') {
   ];
   for (const raw of candidates) {
     if (typeof raw !== 'string') continue;
-    const cleaned = raw.trim().replace(/^\[|\]$/g, '').replace(/^::ffff:/i, '');
+    let cleaned = raw.trim();
+    const bracketMatch = cleaned.match(/^\[([^\]]+)\](?::\d+)?$/);
+    if (bracketMatch) cleaned = bracketMatch[1];
+    else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(cleaned)) cleaned = cleaned.slice(0, cleaned.lastIndexOf(':'));
+    cleaned = cleaned.replace(/^::ffff:/i, '');
     if (cleaned && cleaned.length <= 64 && isIP(cleaned)) return cleaned;
   }
   return 'unknown';
@@ -111,18 +115,14 @@ export function extractRealClientIp(headers, fallbackIp = '') {
 
 function isStaticOrPreflight(method, path) {
   if (method === 'OPTIONS') return true;
-  const pathname = String(path || '/').split('?')[0];
-  if (pathname === '/robots.txt' || pathname === '/favicon.ico' || pathname === '/sitemap.xml') return true;
-  return method === 'GET' && STATIC_ASSET_RE.test(pathname);
+  const raw = String(path || '/');
+  if (raw.includes('?') || raw.includes('..') || /%2e|%2f|%5c/i.test(raw)) return false;
+  if ((method === 'GET' || method === 'HEAD') && (raw === '/robots.txt' || raw === '/favicon.ico' || raw === '/sitemap.xml')) return true;
+  return method === 'GET' && STATIC_ASSET_RE.test(raw);
 }
 
-function isAllowlistedCrawlerOrWebhook(method, headers) {
-  for (const h of WEBHOOK_SIG_HEADERS) {
-    if (typeof headers[h] === 'string' && headers[h].length >= 16) return { allowlisted: true, kind: 'webhook' };
-  }
-  if ((method === 'GET' || method === 'HEAD') && VERIFIED_CRAWLER_UA_RE.test(String(headers['user-agent'] || ''))) {
-    return { allowlisted: true, kind: 'crawler' };
-  }
+function isAllowlistedCrawlerOrWebhook() {
+  // Never bypass WAF or rate limiting based on unverified webhook headers or spoofable crawler User-Agents.
   return { allowlisted: false, kind: null };
 }
 
@@ -156,9 +156,7 @@ function raceWithTimeout(promise, ms, fallback) {
 }
 
 function scanUniversalRamVectors(url, headers, jsonKeys) {
-  const decodedUrl = (() => {
-    try { return decodeURIComponent(String(url || '')); } catch { return String(url || ''); }
-  })();
+  const decodedUrl = canonicalizeSecurityText(String(url || '')).value;
   if (PROTO_KEY_RE.test(decodedUrl)) return { hit: true, reason: 'PROTOTYPE_POLLUTION_VECTOR', status: 403 };
   if (PATH_TRAVERSAL_RE.test(String(url || '')) || PATH_TRAVERSAL_RE.test(decodedUrl)) {
     return { hit: true, reason: 'PATH_TRAVERSAL_VECTOR', status: 403 };
@@ -167,7 +165,7 @@ function scanUniversalRamVectors(url, headers, jsonKeys) {
   if (Array.isArray(jsonKeys)) {
     for (const k of jsonKeys.slice(0, 128)) {
       const s = String(k || '');
-      if (s === '__proto__' || s === 'constructor' || s === 'prototype') {
+      if (s.split('.').some((part) => part === '__proto__' || part === 'constructor' || part === 'prototype')) {
         return { hit: true, reason: 'PROTOTYPE_POLLUTION_KEY', status: 403 };
       }
       if (/^\$(?:where|ne|gt|gte|lt|lte|regex|function|expr)$/i.test(s)) {
@@ -356,10 +354,18 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
   // 9. Distributed CGNAT-Safe Rate Limit + Slow-and-Low + 120ms IP Reputation Race
   if (!allowlist.allowlisted && clientIp !== 'unknown') {
     const rpm = Math.max(30, Math.min(10000, Number(policy.rateLimitPerMinute) || 120));
-    const netHash = await sha256Hex(`${project.id}:${networkPrefix}`);
-    const [rlResult, repResult] = await Promise.all([
+    const actorIdentity = headers['x-arix-session'] || headers['x-session-id'] || clientIp;
+    const actorHash = await sha256Hex(`${project.id}:actor:${actorIdentity}`);
+    const netHash = await sha256Hex(`${project.id}:net:${networkPrefix}`);
+    const subnetLimit = Math.max(rpm * 10, 1200);
+    const [actorRl, netRl, repResult] = await Promise.all([
       raceWithTimeout(
-        rateLimit({ key: `arix:inspect-rl:${project.id}:${netHash}`, algorithm: 'SLIDING_WINDOW', limit: rpm, windowMs: 60_000 }),
+        rateLimit({ key: `arix:inspect-rl-actor:${project.id}:${actorHash}`, algorithm: 'SLIDING_WINDOW', limit: rpm, windowMs: 60_000 }),
+        100,
+        { allowed: true }
+      ),
+      raceWithTimeout(
+        rateLimit({ key: `arix:inspect-rl-net:${project.id}:${netHash}`, algorithm: 'SLIDING_WINDOW', limit: subnetLimit, windowMs: 60_000 }),
         100,
         { allowed: true }
       ),
@@ -368,7 +374,7 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
         : Promise.resolve({ blocked: false, riskScore: 0 })
     ]);
 
-    if (rlResult && rlResult.allowed === false) {
+    if ((actorRl && actorRl.allowed === false) || (netRl && netRl.allowed === false)) {
       return finalizeDecision({ allowed: false, action: 'block', status: 429, responseBody: { error: 'Too many requests', code: 'RATE_LIMIT_EXCEEDED' }, reason: 'RATE_LIMIT_EXCEEDED', tier: 'TIER_2' });
     }
     if (repResult && repResult.blocked === true && policy.blockDatacenterAsn === true) {

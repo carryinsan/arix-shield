@@ -228,10 +228,21 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
           finish();
         };
 
+        let streamTail = '';
         proxyRes.on('data', (chunk) => {
           if (forcedScrubDone) return;
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (streamingPassthrough) {
+            const chunkText = buf.toString('utf8');
+            const scanWindow = streamTail + chunkText;
+            if (containsLeakSignature(scanWindow)) {
+              forcedScrubDone = true;
+              try { proxyRes.destroy(); } catch {}
+              try { res.destroy(); } catch {}
+              finish();
+              return;
+            }
+            streamTail = scanWindow.slice(-512);
             if (!res.destroyed && !res.writableEnded) res.write(buf);
             return;
           }
@@ -251,8 +262,9 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
               sendScrubbed(prefixText);
               return;
             }
-            // Legitimate large 4xx response with no leak signatures: stream through without truncation.
+            // Legitimate large 4xx response with no leak signatures: stream through while scanning chunks.
             streamingPassthrough = true;
+            streamTail = prefixText.slice(-512);
             if (!res.headersSent && !res.destroyed) {
               res.writeHead(upstreamStatus, responseHeaders);
               for (const c of errChunks) res.write(c);

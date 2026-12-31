@@ -86,6 +86,59 @@ async function command(parts) {
   }
 }
 
+export async function multiExec(commands) {
+  if (!Array.isArray(commands) || !commands.length) return [];
+  if (!redisConfigured()) {
+    if (!localModeAllowed()) throw new Error('ArixShield requires Upstash Redis in production.');
+    warnFallback();
+    const backups = new Map();
+    for (const parts of commands) {
+      const k = String(parts[1] ?? '');
+      if (k && !backups.has(k)) {
+        const cur = localStore.get(k);
+        backups.set(k, cur ? { ...cur, value: Array.isArray(cur.value) ? [...cur.value] : (cur.value instanceof Set ? new Set(cur.value) : (cur.value instanceof Map ? new Map(cur.value) : cur.value)) } : null);
+      }
+    }
+    try {
+      const results = [];
+      for (const parts of commands) results.push(await localCommand(parts));
+      return results;
+    } catch (err) {
+      for (const [k, prev] of backups.entries()) {
+        if (prev === null) localStore.delete(k);
+        else localStore.set(k, prev);
+      }
+      throw err;
+    }
+  }
+  const endpoint = redisEndpoint();
+  if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
+  const timeoutMs = redisTimeoutMs();
+  const execOn = async ({ base, token }) => {
+    const outcome = await runWithCircuit(`redis:${base}`, async (signal) => {
+      const response = await fetch(`${base}/multi-exec`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(commands), signal });
+      if (response.status >= 500 || response.status === 429) throw new Error(`Upstash multi-exec failed (${response.status}).`);
+      const rows = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(rows)) return { __appError: `Upstash multi-exec failed (${response.status}).` };
+      const mapped = [];
+      for (const row of rows) {
+        if (row && Object.hasOwn(row, 'error')) return { __appError: `Upstash Redis error: ${String(row.error).slice(0, 240)}` };
+        mapped.push(row?.result);
+      }
+      return { value: mapped };
+    }, { tripAfterMs: timeoutMs, timeoutMs, openMs: 3000, failureThreshold: 5 });
+    if (outcome && Object.hasOwn(outcome, '__appError')) throw new Error(outcome.__appError);
+    return outcome?.value;
+  };
+  try {
+    return await execOn(endpoint);
+  } catch (primaryError) {
+    const secondary = secondaryRedisEndpoint();
+    if (!secondary) throw primaryError;
+    return await execOn(secondary);
+  }
+}
+
 async function pipeline(commands) {
   if (!Array.isArray(commands) || !commands.length) return [];
   if (!redisConfigured()) {
@@ -1211,4 +1264,55 @@ export async function releaseConcurrency(key, member) {
     return item?.type === 'zset' && item.value.delete(String(member)) ? 1 : 0;
   }
   return Number(await command(['EVAL', CONCURRENCY_RELEASE_LUA, '1', String(key), String(member)])) || 0;
+}
+
+const AUDIT_RATCHET_COMMIT_LUA = `
+local headKey = KEYS[1]
+local recKey = KEYS[2]
+local expectedRaw = ARGV[1]
+local nextHead = ARGV[2]
+local recValue = ARGV[3]
+local recTtl = tonumber(ARGV[4])
+local cur = redis.call('GET', headKey)
+if expectedRaw == '__NONE__' then
+  if cur then return 0 end
+else
+  if cur ~= expectedRaw then return 0 end
+end
+redis.call('SET', headKey, nextHead)
+if recTtl and recTtl > 0 then
+  redis.call('SET', recKey, recValue, 'EX', recTtl)
+else
+  redis.call('SET', recKey, recValue)
+end
+return 1
+`;
+
+export async function commitAuditRatchetAtomic(headKey, expectedRaw, nextHeadRaw, recordKey, recordJson, recordTtlSec = 2592000) {
+  if (!redisConfigured()) {
+    if (!localModeAllowed()) throw new Error('ArixShield requires Upstash Redis in production.');
+    warnFallback();
+    const curItem = getLocal(headKey);
+    const cur = curItem?.type === 'string' ? curItem.value : null;
+    if (expectedRaw === null || expectedRaw === undefined) {
+      if (cur !== null) return false;
+    } else if (cur !== expectedRaw) {
+      return false;
+    }
+    setLocal(headKey, 'string', String(nextHeadRaw), null);
+    setLocal(recordKey, 'string', String(recordJson), recordTtlSec > 0 ? recordTtlSec : null);
+    return true;
+  }
+  const result = await command([
+    'EVAL',
+    AUDIT_RATCHET_COMMIT_LUA,
+    '2',
+    headKey,
+    recordKey,
+    expectedRaw === null || expectedRaw === undefined ? '__NONE__' : String(expectedRaw),
+    String(nextHeadRaw),
+    String(recordJson),
+    String(Math.max(0, Math.floor(Number(recordTtlSec) || 0)))
+  ]);
+  return Number(result) === 1;
 }

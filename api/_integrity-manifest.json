@@ -2,8 +2,8 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 153,
-  "rootDigest": "ceba9cd562fe7812c1b6669c355f7f616f72bb7fff2f3db4ed7bd29c9e60498a",
+  "fileCount": 154,
+  "rootDigest": "34ce938d275f664a6c857b8a393bf545147d9484619c1eef7fc385a14082a51c",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -11,11 +11,11 @@
     },
     {
       "path": "api/_lib/adaptive-defense.js",
-      "sha256": "472b0630bb89eb9f56eb5717a7bf7c7e6a7f7f1a840b82b77ec71931eabe9b7d"
+      "sha256": "c7e94ddb452c1dc0fcad71ebc4f373dfccee808e788f52ba6940ac3e24f608ff"
     },
     {
       "path": "api/_lib/ai-guard.js",
-      "sha256": "35f87d15215bee72e6277575a64be92c99f9612629edfb9066b04f10f4cba7d5"
+      "sha256": "8b07f85e9a02440d4ea1f595a4a289b26bef5d13ce696a979116631c43799844"
     },
     {
       "path": "api/_lib/alerts.js",
@@ -27,7 +27,7 @@
     },
     {
       "path": "api/_lib/audit-ratchet.js",
-      "sha256": "e6a45f5fcc48d9cbfdacdbe591d6da58744c9104bad013077d472b53af0957a4"
+      "sha256": "c466596797f305a498b7def0dc7e2df736465873a52be833239d07b456c3de01"
     },
     {
       "path": "api/_lib/audit.js",
@@ -39,7 +39,7 @@
     },
     {
       "path": "api/_lib/bot-intel.js",
-      "sha256": "c9f7bc0dedf43d20d946e0d95bb6f6ae18fb98153c5a9cc9a9f5ee9bb82a9d41"
+      "sha256": "30b5a0dc84b0a927c176bc520f12adb78c48e7df52c2948e08d046bbffa5ea62"
     },
     {
       "path": "api/_lib/bounded-replay-cache.js",
@@ -59,7 +59,7 @@
     },
     {
       "path": "api/_lib/cloud-inspect.js",
-      "sha256": "78a44ab8d95ffa1baba24451adbd8b33fd3e97e0335d5d8c8d3bf2b288a0c74c"
+      "sha256": "7328414ac4934430cbe5f3e7e91f135d3259e80b4f2a9ed2d3e52d6dde443b8d"
     },
     {
       "path": "api/_lib/config-compiler.js",
@@ -95,7 +95,7 @@
     },
     {
       "path": "api/_lib/dlp.js",
-      "sha256": "2a140260cf8d63a3eff9f7786e409540fc72babfc005275f0ccb1556ff99bf27"
+      "sha256": "40b5fbd0daba0f6689fa24be66d891c8275205ef5c4f3ee06956dc687d17c992"
     },
     {
       "path": "api/_lib/dr-backup.js",
@@ -111,7 +111,7 @@
     },
     {
       "path": "api/_lib/error-surface.js",
-      "sha256": "86a054f0b72731d28ca06e5ec66fde3cd1b8b24c219229386d1c8f25e2b1947a"
+      "sha256": "b9f3dda9508aa27bf82f445deadf3a3ce0323d78507d6698fd51fc37946b6945"
     },
     {
       "path": "api/_lib/file-security.js",
@@ -127,7 +127,7 @@
     },
     {
       "path": "api/_lib/idempotency.js",
-      "sha256": "c2fa6b9e30ac4b8c81bc7f58bc50c0b327d84f7ce884d7cc80e8b7c16028b45c"
+      "sha256": "b461232f591803f2c5575d3f967f79dce88e0bc6c023d79a59666f869213fb2c"
     },
     {
       "path": "api/_lib/identity-risk.js",
@@ -155,7 +155,7 @@
     },
     {
       "path": "api/_lib/perimeter-layers.js",
-      "sha256": "7c45def3008f192d00e339b846412010422dbd074c752f25417db122f5525c7a"
+      "sha256": "7863140da28ac136d3b7d0ecfc353a888d328bfabe620ad6337a65137972a02c"
     },
     {
       "path": "api/_lib/positive-contract.js",
@@ -171,7 +171,7 @@
     },
     {
       "path": "api/_lib/redis.js",
-      "sha256": "554cb0f5f3c596290bc902d7b3cf1958d6df92ef90d8fa84acc4da2dcd6c1bdf"
+      "sha256": "5932d3a0187b81756d912db4e9e783a4b24123cc7713349b97658439b380911e"
     },
     {
       "path": "api/_lib/reputation.js",
@@ -227,7 +227,7 @@
     },
     {
       "path": "api/_lib/waf-engine.js",
-      "sha256": "00eadbb9a3f517bd3d13211f6f37036d8d8d606b32cf114b6d9e1d0946a9ed85"
+      "sha256": "4dd5cef99f4c87c89b30d6fb1310089297fec71ec355d6da3127039d7f0b29b0"
     },
     {
       "path": "api/_lib/watermark.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "api/auth.js",
-      "sha256": "0773779dec07c6009c9580f93dbfbc955d7ac2770ed6e3ecf46a23a6a34259ac"
+      "sha256": "4e9f4f4bdc9f65060119f294bcfaa29ca400e9c21bbb8fec75b077e9b049d7a5"
     },
     {
       "path": "api/cron/analytics-flush.js",
@@ -275,11 +275,11 @@
     },
     {
       "path": "api/telemetry.js",
-      "sha256": "538df74767285deca5457db5ed6d46d63e28b6c3e33dbde630f26f0fa1cab4d0"
+      "sha256": "8374a6896adf806fc30e3793669265f6f8e19dd036b51b6bc3d1f6703e7874ca"
     },
     {
       "path": "edge/gateway.mjs",
-      "sha256": "66cd5ea34d9af7f591419a356073646f3e1839565fffe586b391c05eaf4058e5"
+      "sha256": "a7b2cf7d4346020ea3a48d340a974ee827077fff7af896fd47c0e0bd02c35fa2"
     },
     {
       "path": "edge/healthcheck.mjs",
@@ -295,15 +295,15 @@
     },
     {
       "path": "public/app.js",
-      "sha256": "0f158a84ed7bbb12118615d83ae1dc3c803d995167c3040afdcb3272649e851e"
+      "sha256": "b662e99578da5b319b9aab280d41ac33d77d248f6d7318f56e1b66106af23ceb"
     },
     {
       "path": "public/arix-client.js",
-      "sha256": "a7213631169d58f0802bdaef19116ac4066adf3fa6c75082f61d64eacfd2d207"
+      "sha256": "54b5a7f6fdb75d7a9716e3bdd100be87bb9ab2f7d43f76bc38edbf5ae0c0c26a"
     },
     {
       "path": "public/arix-local-ram-shield.mjs",
-      "sha256": "11005d89b940654315b09f7396c610305b9294a22e5b11ede2e39a1d9a30d113"
+      "sha256": "540f83bcb3f09e8bb95a98ab6f87e03946e57e3b00d74bc382286052776518c0"
     },
     {
       "path": "public/dashboard.html",
@@ -399,7 +399,7 @@
     },
     {
       "path": "sdk/context-internal.js",
-      "sha256": "0b84da15178c467aa7cdeb9423a6aa9e7c25c98dfefbe4a5ea2b25f698338d44"
+      "sha256": "db45e39958a87d2e04eb8dba0b7853edfc6cc5248e3ca58151eba373116d8c87"
     },
     {
       "path": "sdk/context.js",
@@ -407,7 +407,7 @@
     },
     {
       "path": "sdk/database-guard.js",
-      "sha256": "06a74b9866119516535f7ad2f33e43501b213485b90f2f168adff1ea8a50453c"
+      "sha256": "11b75cd35be5edfe08edf69a4c5655ec88daca666f1fc11b22e726648180e228"
     },
     {
       "path": "sdk/egress-agent.js",
@@ -427,11 +427,11 @@
     },
     {
       "path": "sdk/node.js",
-      "sha256": "021137dd0e3d8394586cc1e9c0a85fabd5f5a4271aa53c02edf7d7dd5be0e1b6"
+      "sha256": "cfb6a05a17ee35ada93feebb83663a33ad1e2d5b6023d25711b52da609e7786c"
     },
     {
       "path": "sdk/process-egress-firewall.js",
-      "sha256": "05bb9ee3786acad904a818fdc60cf7c7e99678ac7c01e5b549d9216b9140f23c"
+      "sha256": "f1f926dcbf3b1da68078731f1d0dab5cf2582b7c4b0989f2c2b78ab2ab8960f4"
     },
     {
       "path": "sdk/register-egress-firewall.js",
@@ -439,7 +439,7 @@
     },
     {
       "path": "sdk/runtime-hooks.js",
-      "sha256": "80e3e5c943412c75fdcbf22ad2cb590831638c6ae97d6a7f3bfacc87dd373fa8"
+      "sha256": "a442432c68a5ce92ded45ffa05dc22b353aa1e82675b99e59d6263f5ebe028ed"
     },
     {
       "path": "sdk/runtime-loader.mjs",
@@ -455,7 +455,7 @@
     },
     {
       "path": "state/replicated-state-server.mjs",
-      "sha256": "d5a43b6f7297b8891adf9305543e361d28e65e2e3fbe3ca6378952ed4a27aa72"
+      "sha256": "50e65fdcfb16d374ef3a96a6f8664e21ca0ae2f391bf7b6cf3eaefee5eb70f9c"
     },
     {
       "path": "test/adaptive-self-healing.test.js",
@@ -506,6 +506,10 @@
       "sha256": "233b041a52022e0f466f2a5c5d02c86d97f628f05e2d18aae0dd57a7b7254e2d"
     },
     {
+      "path": "test/council-p0-p1-remediation.test.js",
+      "sha256": "7be942b6a7fff6ac37a3f1da8cf612985b9bfa42659f0dc788ae16b5b7924cb5"
+    },
+    {
       "path": "test/crypto.test.js",
       "sha256": "e1fc492b051e33b65616478c4a3e6178cd573ffd0d101bc6d48e6b8b2b53276c"
     },
@@ -547,7 +551,7 @@
     },
     {
       "path": "test/independent-audit-followup.test.js",
-      "sha256": "9df18aedda4a20a9ea6ee809e7f5acace6b8ea2faa0cc005ba683b0a5d1e0e41"
+      "sha256": "b95278e95af1ce6826ecd964bc36cd937d34eab956d1aaa442f04e7dd1ed8906"
     },
     {
       "path": "test/invariant-26-layer-architecture.test.js",
@@ -607,7 +611,7 @@
     },
     {
       "path": "test/upgrades-2026-seven-gaps.test.js",
-      "sha256": "06e74e4e92fc5e9597ed4a1fb116e4f04ff2c507a0ab48ad7a09f12a6459b445"
+      "sha256": "7d6942408635f0a5e58471e69558f5ada8d4e856ce8f39aa1e5fbe1104a9ce26"
     },
     {
       "path": "test/vercel-routing-middleware.test.js",

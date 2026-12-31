@@ -101,7 +101,7 @@ async function persistNewAccount(registration, req, res, { reservation = null, p
       hashCredential(liveKey), hashCredential(serverKey), hashCredential(canaryKey)
     ]);
     const now = new Date().toISOString();
-    const user = { id: ownerId, name, email, password: passwordRecord, emailVerified: true, emailVerifiedAt: now, createdAt: now };
+    const user = { id: ownerId, name, email, password: passwordRecord, emailVerified: false, emailVerifiedAt: null, createdAt: now };
     const project = {
       id: projectId,
       ownerId,
@@ -511,6 +511,12 @@ async function rotateKeyBundle(body, req, res) {
       if (prevRetiring?.oldLiveKeyHash && prevRetiring.oldLiveKeyHash !== oldLiveHash) cleanupOps.push(deleteKeys(`arix:key:${prevRetiring.oldLiveKeyHash}`));
       if (prevRetiring?.oldServerKeyHash && prevRetiring.oldServerKeyHash !== oldServerHash) cleanupOps.push(deleteKeys(`arix:key:${prevRetiring.oldServerKeyHash}`));
       if (oldCanaryHash && /^[a-f0-9]{64}$/i.test(oldCanaryHash)) cleanupOps.push(deleteKeys(`arix:key:${oldCanaryHash}`));
+      const activeWatermarkCanary = await getString(`arix:canary:active:${project.id}`).catch(() => null);
+      if (activeWatermarkCanary) {
+        cleanupOps.push(deleteKeys(`arix:canary:active:${project.id}`));
+        const activeWatermarkHash = await hashCredential(activeWatermarkCanary).catch(() => null);
+        if (activeWatermarkHash) cleanupOps.push(deleteKeys(`arix:key:${activeWatermarkHash}`));
+      }
       if (oldLiveHash && /^[a-f0-9]{64}$/i.test(oldLiveHash)) {
         if (graceSeconds > 0) cleanupOps.push(setJson(`arix:key:${oldLiveHash}`, { projectId: project.id, type: 'live-retiring', createdAt: now, retireAt: now + graceSeconds * 1000 }, graceSeconds));
         else cleanupOps.push(deleteKeys(`arix:key:${oldLiveHash}`));
@@ -555,16 +561,27 @@ async function rotateKeyBundle(body, req, res) {
 async function revokeOldKeyBundle(body, req, res) {
   const session = await getSession(req, res);
   if (!session) return sendJson(res, 401, { error: 'Sign in again before revoking the old key bundle.' });
-  const [user, project] = await Promise.all([getJson(`arix:user:${session.ownerId}`), getJson(`arix:project:${session.projectId}`)]);
-  if (!user || !project || project.ownerId !== session.ownerId) return sendJson(res, 403, { error: 'Project ownership could not be verified.' });
-  const retiring = project.retiringBundle;
-  const toDelete = [`arix:old-bundle-hits:${project.id}`, `arix:old-bundle-last:${project.id}`];
-  if (retiring?.oldLiveKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldLiveKeyHash)) toDelete.push(`arix:key:${retiring.oldLiveKeyHash}`);
-  if (retiring?.oldServerKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldServerKeyHash)) toDelete.push(`arix:key:${retiring.oldServerKeyHash}`);
-  const nextEpoch = Math.max(1, Number(project.keyEpoch) || 1) + 1;
-  const nextProject = { ...project, keyEpoch: nextEpoch, retiringBundle: null, updatedAt: new Date().toISOString() };
-  await Promise.all([deleteKeys(...toDelete), setJson(`arix:project:${project.id}`, nextProject)]);
-  return sendJson(res, 200, { ok: true, keyEpoch: nextEpoch, message: 'Old key bundle immediately revoked and key epoch incremented.' });
+  const stepUp = await verifyStepUpCredentials({ ownerId: session.ownerId, projectId: session.projectId, password: body.password, totpCode: body.totpCode, passkeyChallenge: body.passkeyChallenge, passkeyCredential: body.passkeyCredential, req });
+  if (!stepUp.ok) return sendJson(res, stepUp.status, { error: stepUp.error, stepUpRequired: stepUp.stepUpRequired === true, ...(stepUp.challengeType ? { challengeType: stepUp.challengeType } : {}) });
+  const lockKey = `arix:project-key-rotation:${session.projectId}`;
+  const lockToken = randomToken(16);
+  if (await setString(lockKey, lockToken, 30, true) !== 'OK') {
+    return sendJson(res, 409, { error: 'Another key rotation or revocation is already in progress. Retry shortly.' });
+  }
+  try {
+    const [user, project] = await Promise.all([getJson(`arix:user:${session.ownerId}`), getJson(`arix:project:${session.projectId}`)]);
+    if (!user || !project || project.ownerId !== session.ownerId) return sendJson(res, 403, { error: 'Project ownership could not be verified.' });
+    const retiring = project.retiringBundle;
+    const toDelete = [`arix:old-bundle-hits:${project.id}`, `arix:old-bundle-last:${project.id}`];
+    if (retiring?.oldLiveKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldLiveKeyHash)) toDelete.push(`arix:key:${retiring.oldLiveKeyHash}`);
+    if (retiring?.oldServerKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldServerKeyHash)) toDelete.push(`arix:key:${retiring.oldServerKeyHash}`);
+    const nextEpoch = Math.max(1, Number(project.keyEpoch) || 1) + 1;
+    const nextProject = { ...project, keyEpoch: nextEpoch, retiringBundle: null, updatedAt: new Date().toISOString() };
+    await Promise.all([deleteKeys(...toDelete), setJson(`arix:project:${project.id}`, nextProject)]);
+    return sendJson(res, 200, { ok: true, keyEpoch: nextEpoch, message: 'Old key bundle immediately revoked and key epoch incremented.' });
+  } finally {
+    await compareAndDeleteString(lockKey, lockToken).catch(() => {});
+  }
 }
 
 async function findOwnedProject(ownerId) {

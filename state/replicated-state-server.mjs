@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { readFile, mkdir, open } from 'node:fs/promises';
+import { readFile, mkdir, open, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash, createHmac, hkdfSync, randomUUID, timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 const ZERO_HASH = '0'.repeat(64);
 const KEY_SALT = Buffer.from('ArixShield replicated state peer salt v1');
 const KEY_INFO = Buffer.from('replicated-state-peer-auth-hmac-sha256');
-const MUTATING = new Set(['SET','SETEX','PSETEX','DEL','GETDEL','INCR','INCRBY','LPUSH','LTRIM','RPOPLPUSH','LREM','SADD','SREM','HSET','ZADD','ZREMRANGEBYSCORE','EXPIRE','PEXPIRE']);
+const INTERNAL_ONLY_COMMANDS = new Set(['__MULTI_EXEC__', '__BATCH__']);
+const MUTATING = new Set(['SET','SETEX','PSETEX','DEL','GETDEL','INCR','INCRBY','DECR','DECRBY','LPUSH','LTRIM','RPOPLPUSH','LREM','SADD','SREM','HSET','ZADD','ZREMRANGEBYSCORE','EXPIRE','PEXPIRE','__MULTI_EXEC__','__BATCH__']);
 
 function equalSecret(a, b) {
   const left = Buffer.from(String(a || ''));
@@ -28,10 +29,16 @@ function peerKey(master) {
 function signPeer(key, timestamp, body) { return createHmac('sha256', key).update(`${timestamp}.${body}`).digest('hex'); }
 function hashEntry(entry) { return createHash('sha256').update(JSON.stringify({ seq: entry.seq, prevHash: entry.prevHash, command: entry.command, timestamp: entry.timestamp, id: entry.id })).digest('hex'); }
 function encodeJson(value) { return Buffer.from(JSON.stringify(value)); }
-function json(res, status, payload) {
+function json(res, status, payload, extraHeaders = null) {
   if (res.headersSent || res.destroyed || res.writableEnded) return;
   const body = encodeJson(payload);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(body.length), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', connection: 'close' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(body.length),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...(extraHeaders || {})
+  });
   res.end(body);
 }
 async function readJson(req, maxBytes = 1_048_576) {
@@ -50,6 +57,41 @@ function normalizeCommand(input) {
   if (parts.some((part) => part.length > 1024 * 1024 || /[\u0000]/.test(part))) throw new TypeError('Redis command argument is invalid or oversized.');
   return parts;
 }
+function assertClientCallable(parts) {
+  const name = String(parts[0] || '').toUpperCase();
+  if (INTERNAL_ONLY_COMMANDS.has(name)) {
+    throw Object.assign(new Error(`ERR internal command ${name} is not directly callable by clients.`), { status: 400 });
+  }
+}
+
+function cloneEntryValue(item) {
+  if (!item) return null;
+  if (item.type === 'string') return { type: 'string', value: item.value, expiresAt: item.expiresAt };
+  if (item.type === 'list') return { type: 'list', value: [...item.value], expiresAt: item.expiresAt };
+  if (item.type === 'set') return { type: 'set', value: new Set(item.value), expiresAt: item.expiresAt };
+  if (item.type === 'hash') return { type: 'hash', value: new Map(item.value), expiresAt: item.expiresAt };
+  if (item.type === 'zset') return { type: 'zset', value: new Map(item.value), expiresAt: item.expiresAt };
+  return null;
+}
+
+function collectTouchedKeys(parts, out = new Set()) {
+  const name = String(parts[0] || '').toUpperCase();
+  if (name === '__MULTI_EXEC__' || name === '__BATCH__') {
+    for (const encoded of parts.slice(1)) {
+      try { collectTouchedKeys(normalizeCommand(JSON.parse(encoded)), out); } catch {}
+    }
+    return out;
+  }
+  if (name === 'DEL' || name === 'MGET') {
+    for (const k of parts.slice(1)) out.add(String(k));
+  } else if (name === 'RPOPLPUSH') {
+    out.add(String(parts[1] ?? ''));
+    out.add(String(parts[2] ?? ''));
+  } else if (parts.length > 1) {
+    out.add(String(parts[1] ?? ''));
+  }
+  return out;
+}
 
 function createEngine() {
   const data = new Map();
@@ -63,7 +105,21 @@ function createEngine() {
   function setItem(key, now) { const item = get(key, now); if (!item) return new Set(); if (item.type !== 'set') throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value'); return item.value; }
   function hashItem(key, now) { const item = get(key, now); if (!item) return new Map(); if (item.type !== 'hash') throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value'); return item.value; }
   function zsetItem(key, now) { const item = get(key, now); if (!item) return new Map(); if (item.type !== 'zset') throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value'); return item.value; }
-  function apply(parts, now = Date.now()) {
+
+  function captureBackup(keys) {
+    const backups = new Map();
+    for (const k of keys) backups.set(k, cloneEntryValue(data.get(k)));
+    return backups;
+  }
+
+  function restoreBackup(backups) {
+    for (const [k, prev] of backups.entries()) {
+      if (prev === null) data.delete(k);
+      else data.set(k, prev);
+    }
+  }
+
+  function applySingle(parts, now = Date.now()) {
     const [raw, ...args] = parts; const name = String(raw).toUpperCase(); const key = String(args[0] ?? ''); const item = get(key, now);
     switch (name) {
       case 'PING': return 'PONG';
@@ -83,11 +139,12 @@ function createEngine() {
       }
       case 'GETDEL': { const value = item?.type === 'string' ? item.value : null; data.delete(key); return value; }
       case 'DEL': { let count = 0; for (const k of args) if (data.delete(String(k))) count++; return count; }
-      case 'INCR': case 'INCRBY': {
-        const amount = name === 'INCR' ? 1 : Number(args[1]);
+      case 'INCR': case 'INCRBY': case 'DECR': case 'DECRBY': {
+        const rawDelta = (name === 'INCR' || name === 'DECR') ? 1 : Number(args[1]);
+        const amount = (name === 'DECR' || name === 'DECRBY') ? -rawDelta : rawDelta;
         const previous = item?.type === 'string' ? Number(item.value) : (item ? NaN : 0);
         const next = previous + amount;
-        if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(previous) || !Number.isSafeInteger(next)) throw new Error('ERR value is not an integer or out of range');
+        if (!Number.isSafeInteger(rawDelta) || !Number.isSafeInteger(previous) || !Number.isSafeInteger(next)) throw new Error('ERR value is not an integer or out of range');
         set(key, 'string', String(next), item?.expiresAt || null); return next;
       }
       case 'EXPIRE': case 'PEXPIRE': {
@@ -132,7 +189,78 @@ function createEngine() {
       default: throw new Error(`ERR unsupported command ${name}; this service intentionally supports only the documented command subset and does not emulate Redis Lua/EVAL.`);
     }
   }
-  return { data, apply, get };
+
+  function applyMultiExec(commands, now = Date.now()) {
+    const touchedKeys = new Set();
+    for (const cmd of commands) {
+      assertClientCallable(cmd);
+      collectTouchedKeys(cmd, touchedKeys);
+    }
+    const backups = captureBackup(touchedKeys);
+    try {
+      const results = [];
+      for (const cmd of commands) results.push(applySingle(cmd, now));
+      return results;
+    } catch (error) {
+      restoreBackup(backups);
+      throw error;
+    }
+  }
+
+  function applyBatch(commands, now = Date.now()) {
+    const outcomes = [];
+    for (const cmd of commands) {
+      const name = String(cmd[0] || '').toUpperCase();
+      try {
+        if (name === '__MULTI_EXEC__') {
+          const inner = cmd.slice(1).map((encoded) => normalizeCommand(JSON.parse(encoded)));
+          outcomes.push({ ok: true, result: applyMultiExec(inner, now) });
+        } else {
+          assertClientCallable(cmd);
+          outcomes.push({ ok: true, result: applySingle(cmd, now) });
+        }
+      } catch (error) {
+        outcomes.push({ ok: false, error: String(error?.message || error) });
+      }
+    }
+    return outcomes;
+  }
+
+  function apply(parts, now = Date.now()) {
+    const name = String(parts[0] || '').toUpperCase();
+    if (name === '__MULTI_EXEC__') {
+      const commands = parts.slice(1).map((encoded) => normalizeCommand(JSON.parse(encoded)));
+      return applyMultiExec(commands, now);
+    }
+    if (name === '__BATCH__') {
+      const commands = parts.slice(1).map((encoded) => normalizeCommand(JSON.parse(encoded)));
+      return applyBatch(commands, now);
+    }
+    return applySingle(parts, now);
+  }
+
+  function exportSnapshot(now = Date.now()) {
+    const entries = [];
+    for (const [key, item] of data.entries()) {
+      if (item?.expiresAt && item.expiresAt <= now) { data.delete(key); continue; }
+      if (item.type === 'string' || item.type === 'list') entries.push([key, item.type, item.value, item.expiresAt]);
+      else if (item.type === 'set') entries.push([key, 'set', [...item.value], item.expiresAt]);
+      else if (item.type === 'hash' || item.type === 'zset') entries.push([key, item.type, [...item.value.entries()], item.expiresAt]);
+    }
+    return entries;
+  }
+
+  function importSnapshot(entries) {
+    data.clear();
+    if (!Array.isArray(entries)) return;
+    for (const [key, type, value, expiresAt] of entries) {
+      if (type === 'string' || type === 'list') data.set(key, { type, value, expiresAt: expiresAt ?? null });
+      else if (type === 'set') data.set(key, { type: 'set', value: new Set(value), expiresAt: expiresAt ?? null });
+      else if (type === 'hash' || type === 'zset') data.set(key, { type, value: new Map(value), expiresAt: expiresAt ?? null });
+    }
+  }
+
+  return { data, apply, get, captureBackup, restoreBackup, exportSnapshot, importSnapshot };
 }
 
 export function createReplicatedStateServer({
@@ -143,7 +271,9 @@ export function createReplicatedStateServer({
   masterSecret = process.env.ARIX_MASTER_SECRET,
   fetchImpl = globalThis.fetch,
   maxBodyBytes = 1_048_576,
-  role = 'primary'
+  role = 'primary',
+  walCompactThreshold = 5000,
+  walSyncImpl = null
 } = {}) {
   if (typeof dataDir !== 'string' || !dataDir || dataDir.length > 1024) throw new TypeError('A persistent dataDir is required.');
   if (typeof restToken !== 'string' || restToken.length < 16 || restToken.length > 8192) throw new Error('UPSTASH_REDIS_REST_TOKEN is required as the state REST bearer token.');
@@ -154,8 +284,25 @@ export function createReplicatedStateServer({
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1024 || maxBodyBytes > 16 * 1024 * 1024) throw new TypeError('maxBodyBytes must be between 1 KiB and 16 MiB.');
   const authKey = peerKey(masterSecret);
   const engine = createEngine();
-  const state = { seq: 0, hash: ZERO_HASH, prepared: new Map(), unfinalized: new Map(), readOnly: false, writeTail: Promise.resolve() };
+  const state = {
+    seq: 0,
+    hash: ZERO_HASH,
+    prepared: new Map(),
+    unfinalized: new Map(),
+    readOnly: false,
+    writeTail: Promise.resolve(),
+    walHandle: null,
+    walEntriesSinceCompaction: 0,
+    compactions: 0,
+    replicatedBatches: 0,
+    dirReady: false,
+    pendingStandaloneBatch: [],
+    standaloneFlushScheduled: false,
+    pendingReplicatedBatch: [],
+    replicatedFlushScheduled: false
+  };
   const walPath = join(dataDir, 'state.wal');
+  const snapshotPath = join(dataDir, 'state.snapshot.json');
   const quorum = Math.floor((peerUrls.length + 1) / 2) + 1;
   const serialize = (value) => JSON.stringify(value);
   const queue = (operation) => {
@@ -163,19 +310,87 @@ export function createReplicatedStateServer({
     state.writeTail = next.catch(() => {});
     return next;
   };
-  async function append(record) {
-    await mkdir(dirname(walPath), { recursive: true, mode: 0o700 });
-    const handle = await open(walPath, 'a', 0o600);
-    try { await handle.writeFile(`${serialize(record)}\n`, 'utf8'); await handle.sync(); }
-    finally { await handle.close(); }
+
+  async function ensureWalHandle() {
+    if (!state.dirReady) {
+      await mkdir(dirname(walPath), { recursive: true, mode: 0o700 });
+      state.dirReady = true;
+    }
+    if (!state.walHandle) {
+      state.walHandle = await open(walPath, 'a', 0o600);
+    }
+    return state.walHandle;
   }
+
+  async function syncWalHandle(handle) {
+    if (typeof walSyncImpl === 'function') return await walSyncImpl(handle);
+    return await handle.datasync();
+  }
+
+  async function closeWalHandle() {
+    const handle = state.walHandle;
+    state.walHandle = null;
+    if (handle) {
+      try { await handle.close(); } catch {}
+    }
+  }
+
+  async function append(record) {
+    const handle = await ensureWalHandle();
+    await handle.writeFile(`${serialize(record)}\n`, 'utf8');
+    await syncWalHandle(handle);
+    state.walEntriesSinceCompaction += 1;
+  }
+
+  async function compactWalIfNeeded() {
+    if (state.walEntriesSinceCompaction < walCompactThreshold) return;
+    if (state.prepared.size || state.unfinalized.size || state.readOnly) return;
+    const tmpPath = `${snapshotPath}.${randomUUID()}.tmp`;
+    const snapshot = {
+      schema: 1,
+      seq: state.seq,
+      hash: state.hash,
+      compactedAt: Date.now(),
+      entries: engine.exportSnapshot()
+    };
+    const snapHandle = await open(tmpPath, 'w', 0o600);
+    try {
+      await snapHandle.writeFile(JSON.stringify(snapshot), 'utf8');
+      await snapHandle.datasync();
+    } finally {
+      await snapHandle.close();
+    }
+    await rename(tmpPath, snapshotPath);
+    await closeWalHandle();
+    const freshWal = await open(walPath, 'w', 0o600);
+    try { await freshWal.datasync(); } finally { await freshWal.close(); }
+    state.walHandle = await open(walPath, 'a', 0o600);
+    state.walEntriesSinceCompaction = 0;
+    state.compactions += 1;
+  }
+
   function applyEntry(entry) {
     if (entry.seq !== state.seq + 1 || entry.prevHash !== state.hash || hashEntry(entry) !== entry.hash) throw new Error('Replicated state WAL chain is inconsistent.');
-    engine.apply(entry.command, entry.timestamp);
+    const result = engine.apply(entry.command, entry.timestamp);
     state.seq = entry.seq; state.hash = entry.hash;
+    return result;
   }
+
   async function recover() {
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    state.dirReady = true;
+    try {
+      const snapRaw = await readFile(snapshotPath, 'utf8');
+      const snap = JSON.parse(snapRaw);
+      if (snap && snap.schema === 1 && Number.isSafeInteger(snap.seq) && typeof snap.hash === 'string') {
+        engine.importSnapshot(snap.entries);
+        state.seq = snap.seq;
+        state.hash = snap.hash;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+
     let raw;
     try { raw = await readFile(walPath, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
     const prepared = new Map();
@@ -185,7 +400,9 @@ export function createReplicatedStateServer({
     for (let index = 0; index < lines.length; index++) {
       let record;
       try { record = JSON.parse(lines[index]); } catch { throw new Error(`WAL corruption at line ${index + 1}.`); }
-      if (record.type === 'prepare') prepared.set(record.entry.seq, record.entry);
+      if (record.type === 'commit_atomic') {
+        applyEntry(record.entry);
+      } else if (record.type === 'prepare') prepared.set(record.entry.seq, record.entry);
       else if (record.type === 'abort') prepared.delete(record.seq);
       else if (record.type === 'commit') {
         const entry = record.entry; const pending = prepared.get(entry.seq);
@@ -197,14 +414,14 @@ export function createReplicatedStateServer({
         unfinalized.delete(record.seq);
       } else throw new Error(`Unknown WAL record at line ${index + 1}.`);
     }
+    state.walEntriesSinceCompaction = lines.length;
     if (prepared.size || unfinalized.size) {
-      // A crash may leave a prepare or commit without a recorded completion
-      // marker. Do not guess whether a quorum reached the same state.
       for (const [seq, entry] of prepared) state.prepared.set(seq, entry);
       for (const [seq, entry] of unfinalized) state.unfinalized.set(seq, entry);
       state.readOnly = true;
     }
   }
+
   async function signedPeerRequest(url, action, entry) {
     const body = JSON.stringify({ action, entry }); const timestamp = String(Date.now());
     const signature = signPeer(authKey, timestamp, body);
@@ -217,6 +434,7 @@ export function createReplicatedStateServer({
     if (result?.ok !== true) throw new Error('Peer returned an invalid replication acknowledgement.');
     return true;
   }
+
   async function handlePeer(req, res) {
     if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { allow: 'POST' });
     const timestamp = Number(req.headers['x-arix-state-time']); const signature = req.headers['x-arix-state-auth'];
@@ -259,12 +477,82 @@ export function createReplicatedStateServer({
         await append({ type: 'finalize', seq: entry.seq, hash: entry.hash });
         state.unfinalized.delete(entry.seq);
         state.readOnly = state.prepared.size > 0 || state.unfinalized.size > 0;
+        await compactWalIfNeeded();
         return json(res, 200, { ok: true });
       }
       return json(res, 400, { error: 'Unknown replication action.' });
     });
   }
-  async function mutate(command) {
+
+  // Group-commit flush for standalone primary (peerUrls.length === 0):
+  // Snapshots all touched keys + seq/hash before applying, writes + datasyncs WAL,
+  // and rolls back in-memory state completely if disk I/O fails so concurrent reads
+  // never observe uncommitted writes.
+  function flushStandaloneBatch() {
+    if (state.standaloneFlushScheduled) return;
+    state.standaloneFlushScheduled = true;
+    queue(async () => {
+      state.standaloneFlushScheduled = false;
+      const batch = state.pendingStandaloneBatch.splice(0, state.pendingStandaloneBatch.length);
+      if (!batch.length) return;
+      if (state.readOnly || state.unfinalized.size) {
+        const err = Object.assign(new Error('State node is read-only after an incomplete quorum operation; operator recovery is required.'), { status: 503 });
+        for (const item of batch) item.reject(err);
+        return;
+      }
+
+      const touchedKeys = new Set();
+      for (const item of batch) collectTouchedKeys(item.command, touchedKeys);
+      const batchBackup = engine.captureBackup(touchedKeys);
+      const prevSeq = state.seq;
+      const prevHash = state.hash;
+
+      const lines = [];
+      const applied = [];
+      for (const item of batch) {
+        const entry = { seq: state.seq + 1, prevHash: state.hash, command: item.command, timestamp: Date.now(), id: randomUUID() };
+        entry.hash = hashEntry(entry);
+        try {
+          const result = engine.apply(item.command, entry.timestamp);
+          state.seq = entry.seq;
+          state.hash = entry.hash;
+          lines.push(`${serialize({ type: 'commit_atomic', entry })}\n`);
+          applied.push({ item, result });
+        } catch (err) {
+          item.reject(err);
+        }
+      }
+
+      if (lines.length) {
+        try {
+          const handle = await ensureWalHandle();
+          await handle.writeFile(lines.join(''), 'utf8');
+          await syncWalHandle(handle);
+          state.walEntriesSinceCompaction += lines.length;
+          for (const { item, result } of applied) item.resolve(result);
+          await compactWalIfNeeded();
+        } catch (err) {
+          // Roll back all uncommitted in-memory mutations before freezing readOnly
+          engine.restoreBackup(batchBackup);
+          state.seq = prevSeq;
+          state.hash = prevHash;
+          state.readOnly = true;
+          for (const { item } of applied) item.reject(err);
+        }
+      }
+
+      if (state.pendingStandaloneBatch.length) flushStandaloneBatch();
+    });
+  }
+
+  function mutateStandalone(command) {
+    return new Promise((resolve, reject) => {
+      state.pendingStandaloneBatch.push({ command, resolve, reject });
+      flushStandaloneBatch();
+    });
+  }
+
+  async function mutateReplicated(command) {
     if (state.readOnly || state.unfinalized.size) throw Object.assign(new Error('State node is read-only after an incomplete quorum operation; operator recovery is required.'), { status: 503 });
     const entry = { seq: state.seq + 1, prevHash: state.hash, command, timestamp: Date.now(), id: randomUUID() };
     entry.hash = hashEntry(entry);
@@ -293,29 +581,98 @@ export function createReplicatedStateServer({
       state.readOnly = true;
       throw Object.assign(new Error(`State finalize replication degraded (${finalizeAcks}/${quorum}); node is frozen for operator reconciliation.`), { status: 503 });
     }
-    try { await append({ type: 'finalize', seq: entry.seq, hash: entry.hash }); state.unfinalized.delete(entry.seq); }
+    try { await append({ type: 'finalize', seq: entry.seq, hash: entry.hash }); state.unfinalized.delete(entry.seq); await compactWalIfNeeded(); }
     catch (error) { state.readOnly = true; throw error; }
     return result;
   }
+
+  // Group-commit flush for multi-node replicated quorum clusters (peerUrls.length > 0):
+  // Coalesces concurrent queued writers into a single 3-phase quorum round-trip (__BATCH__),
+  // preserving single-command format when batch.length === 1.
+  function flushReplicatedBatch() {
+    if (state.replicatedFlushScheduled) return;
+    state.replicatedFlushScheduled = true;
+    queue(async () => {
+      state.replicatedFlushScheduled = false;
+      const batch = state.pendingReplicatedBatch.splice(0, state.pendingReplicatedBatch.length);
+      if (!batch.length) return;
+      if (batch.length === 1) {
+        try { batch[0].resolve(await mutateReplicated(batch[0].command)); }
+        catch (err) { batch[0].reject(err); }
+      } else {
+        const batchedCmd = ['__BATCH__', ...batch.map((item) => JSON.stringify(item.command))];
+        try {
+          const outcomes = await mutateReplicated(batchedCmd);
+          state.replicatedBatches += 1;
+          for (let i = 0; i < batch.length; i++) {
+            const o = outcomes[i];
+            if (o?.ok) batch[i].resolve(o.result);
+            else batch[i].reject(Object.assign(new Error(o?.error || 'Batched command failed.'), { status: 400 }));
+          }
+        } catch (err) {
+          for (const item of batch) item.reject(err);
+        }
+      }
+      if (state.pendingReplicatedBatch.length) flushReplicatedBatch();
+    });
+  }
+
+  function mutateReplicatedQueued(command) {
+    return new Promise((resolve, reject) => {
+      state.pendingReplicatedBatch.push({ command, resolve, reject });
+      flushReplicatedBatch();
+    });
+  }
+
   async function execute(command) {
     const parts = normalizeCommand(command);
+    assertClientCallable(parts);
     const name = parts[0].toUpperCase();
     if (!MUTATING.has(name)) return engine.apply(parts);
     if (role !== 'primary') throw Object.assign(new Error('Replica nodes are read-only for REST clients.'), { status: 503 });
-    return queue(() => mutate(parts));
+    if (peerUrls.length === 0) return mutateStandalone(parts);
+    return mutateReplicatedQueued(parts);
   }
+
+  async function executeMultiExec(commands) {
+    if (!Array.isArray(commands) || commands.length === 0 || commands.length > 200) {
+      throw Object.assign(new Error('multi-exec must be a non-empty array of at most 200 commands.'), { status: 400 });
+    }
+    const normalized = commands.map((cmd) => {
+      const parts = normalizeCommand(cmd);
+      assertClientCallable(parts);
+      return parts;
+    });
+    const hasMutating = normalized.some((cmd) => MUTATING.has(cmd[0].toUpperCase()));
+    if (!hasMutating) {
+      return normalized.map((cmd) => engine.apply(cmd));
+    }
+    if (role !== 'primary') throw Object.assign(new Error('Replica nodes are read-only for REST clients.'), { status: 503 });
+    const txnCommand = ['__MULTI_EXEC__', ...normalized.map((cmd) => JSON.stringify(cmd))];
+    if (peerUrls.length === 0) return mutateStandalone(txnCommand);
+    return mutateReplicatedQueued(txnCommand);
+  }
+
   async function handleRequest(req, res) {
-    if (req.method === 'GET' && req.url === '/health') return json(res, 200, { ok: true, role, seq: state.seq, hash: state.hash, readOnly: state.readOnly, prepared: state.prepared.size, unfinalized: state.unfinalized.size, quorum, peers: peerUrls.length });
+    if (req.method === 'GET' && req.url === '/health') return json(res, 200, { ok: true, role, seq: state.seq, hash: state.hash, readOnly: state.readOnly, prepared: state.prepared.size, unfinalized: state.unfinalized.size, quorum, peers: peerUrls.length, compactions: state.compactions, replicatedBatches: state.replicatedBatches });
     if (req.url === '/__arix/replicate') {
       try { return await handlePeer(req, res); }
       catch (error) { return json(res, error.status || 400, { error: String(error.message || error).slice(0, 180) }); }
     }
-    if (!['POST'].includes(req.method) || !['/','/pipeline'].includes(req.url)) return json(res, 404, { error: 'Not found.' });
+    if (req.method !== 'POST' || !['/', '/pipeline', '/multi-exec'].includes(req.url)) return json(res, 404, { error: 'Not found.' });
     const auth = String(req.headers.authorization || '');
     if (!auth.startsWith('Bearer ') || !equalSecret(auth.slice(7), restToken)) return json(res, 401, { error: 'Unauthorized.' });
     let payload;
     try { payload = await readJson(req, maxBodyBytes); }
     catch (error) { return json(res, error.status || 400, { error: error.message }); }
+    if (req.url === '/multi-exec') {
+      try {
+        const results = await executeMultiExec(payload);
+        return json(res, 200, results.map((result) => ({ result })));
+      } catch (error) {
+        return json(res, error.status || 400, { error: String(error.message || error).slice(0, 200) });
+      }
+    }
     if (req.url === '/pipeline') {
       if (!Array.isArray(payload) || payload.length > 500) return json(res, 400, { error: 'Pipeline must be an array of at most 500 commands.' });
       const rows = [];
@@ -328,11 +685,18 @@ export function createReplicatedStateServer({
     try { return json(res, 200, { result: await execute(payload) }); }
     catch (error) { return json(res, error.status || 400, { error: String(error.message || error).slice(0, 200) }); }
   }
-  const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 15_000, keepAliveTimeout: 1000, maxRequestsPerSocket: 50 }, handleRequest);
+
+  const server = http.createServer({ maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 15_000, keepAliveTimeout: 5_000, maxRequestsPerSocket: 1000 }, handleRequest);
+  const rawClose = server.close.bind(server);
+  server.close = (cb) => {
+    try { server.closeIdleConnections?.(); } catch {}
+    return rawClose(cb);
+  };
+  server.on('close', () => { closeWalHandle().catch(() => {}); });
   Object.defineProperties(server, {
     ready: { value: recover() },
     stateRequestHandler: { value: handleRequest },
-    stateSnapshot: { value: () => ({ seq: state.seq, hash: state.hash, role, readOnly: state.readOnly, prepared: state.prepared.size, unfinalized: state.unfinalized.size, quorum, peers: peerUrls.length }) }
+    stateSnapshot: { value: () => ({ seq: state.seq, hash: state.hash, role, readOnly: state.readOnly, prepared: state.prepared.size, unfinalized: state.unfinalized.size, quorum, peers: peerUrls.length, compactions: state.compactions, replicatedBatches: state.replicatedBatches }) }
   });
   return server;
 }
@@ -341,13 +705,20 @@ export async function startReplicatedStateServer(env = process.env) {
   const dataDir = env.ARIX_STATE_DATA_DIR || '/var/lib/arixshield-state';
   const peers = String(env.ARIX_STATE_PEERS || '').split(',').map((url) => url.trim()).filter(Boolean);
   const role = env.ARIX_STATE_ROLE || 'primary';
-  const server = createReplicatedStateServer({ dataDir, peers, nodeId: env.ARIX_STATE_NODE_ID || 'arix-state-node', role });
+  const walCompactThreshold = Number(env.ARIX_STATE_WAL_COMPACT_THRESHOLD || 5000);
+  const server = createReplicatedStateServer({
+    dataDir,
+    peers,
+    nodeId: env.ARIX_STATE_NODE_ID || 'arix-state-node',
+    role,
+    walCompactThreshold: Number.isSafeInteger(walCompactThreshold) && walCompactThreshold >= 100 ? walCompactThreshold : 5000
+  });
   await server.ready;
   const certFile = env.ARIX_STATE_TLS_CERT_FILE; const keyFile = env.ARIX_STATE_TLS_KEY_FILE;
   if (Boolean(certFile) !== Boolean(keyFile)) throw new Error('Both ARIX_STATE_TLS_CERT_FILE and ARIX_STATE_TLS_KEY_FILE are required together.');
   if (certFile) {
     const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)]);
-    const secureServer = https.createServer({ cert, key, minVersion: 'TLSv1.2', maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 15_000, keepAliveTimeout: 1000 }, server.stateRequestHandler);
+    const secureServer = https.createServer({ cert, key, minVersion: 'TLSv1.2', maxHeaderSize: 16 * 1024, headersTimeout: 10_000, requestTimeout: 15_000, keepAliveTimeout: 5_000, maxRequestsPerSocket: 1000 }, server.stateRequestHandler);
     Object.defineProperties(secureServer, { stateSnapshot: { value: server.stateSnapshot }, ready: { value: server.ready } });
     const port = Number(env.ARIX_STATE_PORT || 8090); const host = env.ARIX_STATE_LISTEN_HOST || '0.0.0.0';
     await new Promise((resolve, reject) => { secureServer.once('error', reject); secureServer.listen(port, host, resolve); });

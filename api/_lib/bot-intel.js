@@ -116,6 +116,14 @@ function collectCandidateValues(obj, out = [], depth = 0) {
  */
 export function createDistributedTempoDetector({ store = null, maxLocalEntries = 10_000, now = () => Date.now() } = {}) {
   const local = new Map();
+  const actorQueues = new Map();
+  const serializeActor = (actorKey, fn) => {
+    const prev = actorQueues.get(actorKey) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const cleanup = next.finally(() => { if (actorQueues.get(actorKey) === cleanup) actorQueues.delete(actorKey); });
+    actorQueues.set(actorKey, cleanup);
+    return next;
+  };
   const readKey = async (key) => {
     try {
       if (store && typeof store.get === 'function') return await store.get(key);
@@ -141,8 +149,9 @@ export function createDistributedTempoDetector({ store = null, maxLocalEntries =
   return Object.freeze({
     async recordAndEvaluate({ actorId, method = 'GET', route = '/', statusCode = 200, query = null, body = null, timestamp = null } = {}) {
       if (!actorId) throw new TypeError('actorId is required');
-      const ts = Number.isFinite(Number(timestamp)) ? Number(timestamp) : now();
       const actorKey = hashActor(actorId);
+      return serializeActor(actorKey, async () => {
+      const ts = Number.isFinite(Number(timestamp)) ? Number(timestamp) : now();
       const isDenied = statusCode === 401 || statusCode === 403 || statusCode === 404;
       const isSuccess = statusCode >= 200 && statusCode < 300;
       const signals = [];
@@ -223,6 +232,7 @@ export function createDistributedTempoDetector({ store = null, maxLocalEntries =
         crossVectorIdShift,
         distinctDeniedTargets,
         signals: Object.freeze(signals)
+      });
       });
     },
     clearLocalForTests() { local.clear(); }

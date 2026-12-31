@@ -53,7 +53,7 @@ export function verifyAuditRatchetRecords(records, publicKey) {
   return { valid: true, count: records.length, headHash: previousHash };
 }
 
-import { getString as redisGetString, setString as redisSetString, compareAndSetString as redisCasString, setJson as redisSetJson } from './redis.js';
+import { getString as redisGetString, commitAuditRatchetAtomic } from './redis.js';
 
 /**
  * Durable Redis CAS store adapter for createAuditRatchet().
@@ -71,20 +71,16 @@ export function createRedisAuditRatchetStore({ prefix = 'arix:audit-ratchet', te
     },
     async commit(expectedVersion, nextState, record) {
       const nextSerialized = JSON.stringify(nextState);
-      let ok = false;
+      const recordSerialized = JSON.stringify(record);
       if (expectedVersion === null || expectedVersion === undefined) {
-        ok = (await redisSetString(headKey, nextSerialized, null, true)) === 'OK';
-      } else {
-        const currentRaw = await redisGetString(headKey);
-        if (!currentRaw) return false;
-        let parsed;
-        try { parsed = JSON.parse(currentRaw); } catch { return false; }
-        if (parsed?.version !== expectedVersion) return false;
-        ok = await redisCasString(headKey, currentRaw, nextSerialized);
+        return await commitAuditRatchetAtomic(headKey, null, nextSerialized, recordKey(nextState.sequence), recordSerialized, recordTtlSec);
       }
-      if (!ok) return false;
-      await redisSetJson(recordKey(nextState.sequence), record, recordTtlSec);
-      return true;
+      const currentRaw = await redisGetString(headKey);
+      if (!currentRaw) return false;
+      let parsed;
+      try { parsed = JSON.parse(currentRaw); } catch { return false; }
+      if (parsed?.version !== expectedVersion) return false;
+      return await commitAuditRatchetAtomic(headKey, currentRaw, nextSerialized, recordKey(nextState.sequence), recordSerialized, recordTtlSec);
     }
   });
 }

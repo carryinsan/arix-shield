@@ -139,6 +139,11 @@ test('production signup works directly with email and password without Resend or
     assert.equal(signupRes.statusCode, 201, signupRes.body);
     const created = JSON.parse(signupRes.body);
     assert.equal(created.user.email, email);
+    const storedEmailHash = await (await import('../api/_lib/crypto-trap.js')).sha256Hex(email);
+    const storedOwnerId = await getString(`arix:user-email:${storedEmailHash}`);
+    const storedUser = await getJson(`arix:user:${storedOwnerId}`);
+    assert.equal(storedUser.emailVerified, false, 'direct signup must never mark unverified email as verified');
+    assert.equal(storedUser.emailVerifiedAt, null);
     assert.ok(created.keys.liveKey.startsWith('ARIX_LIVE_'));
     assert.ok(created.keys.serverKey.startsWith('ARIX_SECRET_'));
     assert.match(String(signupRes.getHeader('set-cookie')), /arix_session=/);

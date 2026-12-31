@@ -98,10 +98,14 @@ export function scanAndRedactText(input, {
         return match;
       }
       if (!isValidLuhn(digits)) return match;
-      // Field-aware check for serialized JSON or key=value strings (e.g. "trackingId":"4532015112830366")
+      // Field-aware check for serialized JSON, key=value, or natural-language prose identifiers
       const prefixWindow = fullStr.slice(Math.max(0, offset - 48), offset);
       const keyMatch = /["']?([A-Za-z0-9_-]{2,32})["']?\s*[:=]\s*["']?$/.exec(prefixWindow);
       if (keyMatch && isNonPaymentIdentifierKey(keyMatch[1])) {
+        return match;
+      }
+      if (/(?:tracking|order|shipment|invoice|awb|waybill|parcel|reference)(?:\s+(?:number|no\.?|num|id|code))?\s*#?\s*$/i.test(prefixWindow) &&
+          !/\b(?:card|visa|mastercard|amex|cvv|pan|credit|debit)\b/i.test(prefixWindow)) {
         return match;
       }
       cardFound = true;

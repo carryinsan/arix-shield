@@ -75,7 +75,8 @@ function requireIdentity() {
 }
 
 function hasNestedWrite(value, depth = 0) {
-  if (!value || typeof value !== 'object' || depth > 12) return false;
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 12) return true;
   if (Array.isArray(value)) return value.some((item) => hasNestedWrite(item, depth + 1));
   for (const [key, child] of Object.entries(value)) {
     if (NESTED_WRITE_KEYS.has(key)) return true;

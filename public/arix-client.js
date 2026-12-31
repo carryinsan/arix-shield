@@ -115,7 +115,8 @@
     'js.braintreegateway.com', 'web.squarecdn.com', 'checkoutshopper-live.adyen.com',
     'checkout.shopify.com', 'payu.in', 'secure.payu.in', 'phonepe.com', 'mercury.phonepe.com',
     'cashfree.com', 'api.cashfree.com',
-    'auth0.com', 'clerk.com', 'clerk.accounts.dev', 'okta.com', 'amazoncognito.com', 'supabase.co'
+    'auth0.com', 'clerk.com', 'clerk.accounts.dev', 'okta.com', 'amazoncognito.com', 'supabase.co',
+    'accounts.google.com', 'appleid.apple.com', 'www.google.com', 'challenges.cloudflare.com'
   ]);
   function isLuhnValid(digits) {
     let sum = 0; let alt = false;
@@ -128,8 +129,14 @@
   }
   function bodyExfiltratesLiveSensitiveValue(bodyStr) {
     if (typeof bodyStr !== 'string' || !bodyStr) return false;
-    const cardCandidates = bodyStr.match(/\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b/g) || [];
-    if (cardCandidates.some((num) => isLuhnValid(num))) return true;
+    const cardRe = /\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13}|6(?:011|5\d{2})\d{12})\b/g;
+    let m;
+    while ((m = cardRe.exec(bodyStr)) !== null) {
+      if (!isLuhnValid(m[0])) continue;
+      const prefix = bodyStr.slice(Math.max(0, m.index - 40), m.index);
+      if (/(?:tracking|order|shipment|invoice|barcode|sku|awb|parcel|reference)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?$/i.test(prefix)) continue;
+      return true;
+    }
     const inputs = document.querySelectorAll('input[type="password"], input[autocomplete*="cc-"]');
     for (const el of inputs) {
       const val = String(el.value || '').trim();
@@ -149,17 +156,26 @@
       };
     } catch {}
   }
+  function getRegistrableDomain(hostname) {
+    const parts = String(hostname || '').toLowerCase().split('.').filter(Boolean);
+    if (parts.length <= 2) return parts.join('.');
+    const multiPartTlds = new Set(['co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'co.in', 'org.in', 'com.br', 'co.jp', 'co.nz', 'co.za', 'com.sg', 'com.mx']);
+    const tail2 = parts.slice(-2).join('.');
+    return multiPartTlds.has(tail2) && parts.length >= 3 ? parts.slice(-3).join('.') : tail2;
+  }
   function isApprovedExfilDomain(urlString) {
     try {
       const parsed = new URL(urlString, location.href);
       if (parsed.origin === location.origin || parsed.href === endpoint) return true;
       const host = parsed.hostname.toLowerCase();
+      const pageHost = String(location.hostname || '').toLowerCase();
+      if (pageHost && getRegistrableDomain(host) === getRegistrableDomain(pageHost)) return true;
       if (TRUSTED_PAYMENT_HOSTS.has(host) || [...TRUSTED_PAYMENT_HOSTS].some((h) => host.endsWith(`.${h}`))) return true;
       return allowedSkimmerDomains.some((d) => host === d || (d.startsWith('*.') && host.endsWith(d.slice(1))));
     } catch { return false; }
   }
   function pageHasSensitiveInputs() {
-    return Boolean(document.querySelector('input[type="password"], input[autocomplete*="cc-"], input[name*="card" i], input[name*="cvv" i]'));
+    return Boolean(document.querySelector('input[autocomplete*="cc-"], input[name*="cardnumber" i], input[name*="card_number" i], input[name*="ccnum" i], input[name*="cvv" i], input[name*="cvc" i]'));
   }
   function installXhrAndFormGuards() {
     if (!xhrWrapped && typeof XMLHttpRequest === 'function') {
@@ -244,14 +260,14 @@
   }
   function installWebRtcAndDomTamperGuards() {
     if (!skimmerGuardEnabled || !isSensitiveGuardPage()) return;
-    // 1. WebRTC Exfiltration Defense (unless explicitly allowed via data-arix-allow-webrtc="true")
-    if (script?.dataset?.arixAllowWebrtc !== 'true') {
+    // 1. WebRTC Exfiltration Defense (opt-in via data-arix-block-webrtc="true" to avoid breaking video/support widgets)
+    if (script?.dataset?.arixBlockWebrtc === 'true' && script?.dataset?.arixAllowWebrtc !== 'true') {
       const wrapRtc = (ctorName) => {
         const OrigRtc = window[ctorName];
         if (typeof OrigRtc !== 'function' || OrigRtc.__arixGuarded) return;
         const GuardedRtc = function ArixGuardedRTCPeerConnection() {
           reportClientTamper('arix-webrtc-blocked', ctorName);
-          throw new Error('ArixShield blocked WebRTC on a sensitive page. Set data-arix-allow-webrtc="true" to opt in.');
+          throw new Error('ArixShield blocked WebRTC on a sensitive page.');
         };
         GuardedRtc.__arixGuarded = true;
         try { window[ctorName] = GuardedRtc; } catch {}
@@ -259,7 +275,7 @@
       wrapRtc('RTCPeerConnection');
       wrapRtc('webkitRTCPeerConnection');
     }
-    // 2. Lightweight DOM Tamper MutationObserver (ignores password manager autofill attributes)
+    // 2. Lightweight DOM Tamper MutationObserver (report-only for unverified third-party scripts; ignores password manager autofill attributes)
     if (typeof MutationObserver === 'function') {
       const INLINE_EVENT_ATTRS = new Set(['onload', 'onerror', 'onsubmit']);
       const isPasswordManagerAttr = (attrName) => /^(?:data-(?:lastpass|1p|bitwarden|dashlane|lp|com\.bitwarden)|autocomplete|aria-|style$)/i.test(String(attrName || ''));
@@ -271,7 +287,6 @@
         if (!hasNonce && !hasIntegrity) {
           if (src && !isApprovedExfilDomain(src)) {
             reportClientTamper('arix-unverified-script-injection', src);
-            try { node.remove(); } catch {}
           } else if (!src && /\b(?:fetch|XMLHttpRequest|sendBeacon|RTCPeerConnection|eval|Function)\b/.test(String(node.textContent || ''))) {
             reportClientTamper('arix-inline-skimmer-script', 'inline-script');
           }

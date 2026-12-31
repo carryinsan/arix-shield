@@ -267,13 +267,17 @@ const TIER1_TRAP_REASONS = new Set([
   'runtime_sink_probe'
 ]);
 
-export function createShadowTwinRouter({ secret = null } = {}) {
+export function createShadowTwinRouter({ secret = null, maxEntries = 10_000 } = {}) {
   const signingSecret = resolveSecret(secret);
   const trappedSessions = new Map();
 
   function engageTrap(sessionId, reason) {
     if (!TIER1_TRAP_REASONS.has(reason)) {
       return { engaged: false, reason: 'not-tier1-deterministic-trap' };
+    }
+    if (!trappedSessions.has(sessionId) && trappedSessions.size >= maxEntries) {
+      const oldest = trappedSessions.keys().next().value;
+      if (oldest !== undefined) trappedSessions.delete(oldest);
     }
     const decoySeed = hmac384(signingSecret, 'arix-shadow-twin-v1', `${sessionId}:${reason}`).slice(0, 16);
     trappedSessions.set(sessionId, { reason, decoySeed, engagedAt: Date.now(), revokeRealSession: true });
@@ -655,18 +659,25 @@ const CONTAINMENT_TIER1_INVARIANTS = new Set([
   'vendor_scope_violation'
 ]);
 
-export function createMicroContainmentEngine() {
+export function createMicroContainmentEngine({ maxEntries = 10_000 } = {}) {
   const revokedSessions = new Set();
   const frozenVendors = new Set();
   const trippedRoutes = new Set();
+  const boundedAdd = (set, value) => {
+    if (!set.has(value) && set.size >= maxEntries) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(value);
+  };
 
   function contain({ invariant, scope, targetId, actor = 'unknown', route = '/' }) {
     if (!CONTAINMENT_TIER1_INVARIANTS.has(invariant)) {
       return { contained: false, reason: 'non-tier1-signal-ignored' };
     }
-    if (scope === 'session') revokedSessions.add(targetId);
-    else if (scope === 'vendor_lease') frozenVendors.add(targetId);
-    else if (scope === 'route_agent') trippedRoutes.add(targetId);
+    if (scope === 'session') boundedAdd(revokedSessions, targetId);
+    else if (scope === 'vendor_lease') boundedAdd(frozenVendors, targetId);
+    else if (scope === 'route_agent') boundedAdd(trippedRoutes, targetId);
     else return { contained: false, reason: 'unknown-scope' };
 
     return {
@@ -723,18 +734,32 @@ function computeBinaryMerkleRoot(hashes) {
   return level[0];
 }
 
-export function createOffHostAuditStream({ secret = null, sink = null } = {}) {
+export function createOffHostAuditStream({ secret = null, sink = null, maxEntries = 1000 } = {}) {
   const signingSecret = resolveSecret(secret);
   const wormLedger = [];
+  let totalSeq = 0;
+  let lastHash = '0'.repeat(96);
 
   function append(event) {
-    const seq = wormLedger.length + 1;
-    const prevHash = wormLedger.length ? wormLedger[wormLedger.length - 1].entryHash : '0'.repeat(96);
+    const seq = ++totalSeq;
+    const prevHash = lastHash;
     const body = JSON.stringify({ seq, prevHash, timestamp: Date.now(), event });
     const entryHash = createHash('sha384').update(body).digest('hex');
     const sig = hmac384(signingSecret, 'arix-worm-audit-v1', `${seq}:${entryHash}`);
-    const merkleRoot = computeBinaryMerkleRoot([...wormLedger.map((r) => r.entryHash), entryHash]);
-    const record = Object.freeze({ seq, prevHash, entryHash, merkleRoot, sig, body });
+    let cachedMerkleRoot = null;
+    const record = Object.freeze({
+      seq,
+      prevHash,
+      entryHash,
+      sig,
+      body,
+      get merkleRoot() {
+        if (cachedMerkleRoot === null) cachedMerkleRoot = computeMerkleRoot();
+        return cachedMerkleRoot;
+      }
+    });
+    lastHash = entryHash;
+    if (wormLedger.length >= maxEntries) wormLedger.shift();
     wormLedger.push(record);
     if (typeof sink === 'function') {
       queueMicrotask(() => {
@@ -752,17 +777,17 @@ export function createOffHostAuditStream({ secret = null, sink = null } = {}) {
     if (!Array.isArray(localRecords) || localRecords.length !== wormLedger.length) {
       return { intact: false, alert: 'LOG_TAMPER_CONFIRMED', reason: 'sequence-truncation-or-length-mismatch' };
     }
-    let expectedPrev = '0'.repeat(96);
+    let expectedPrev = wormLedger.length ? wormLedger[0].prevHash : '0'.repeat(96);
     for (let i = 0; i < wormLedger.length; i++) {
       const local = localRecords[i];
       const worm = wormLedger[i];
       if (!local || local.prevHash !== expectedPrev) {
-        return { intact: false, alert: 'LOG_TAMPER_CONFIRMED', reason: `chain-link-broken-at-seq-${i + 1}` };
+        return { intact: false, alert: 'LOG_TAMPER_CONFIRMED', reason: `chain-link-broken-at-seq-${worm.seq}` };
       }
       const recomputedHash = createHash('sha384').update(String(local.body || '')).digest('hex');
-      const recomputedSig = hmac384(signingSecret, 'arix-worm-audit-v1', `${i + 1}:${recomputedHash}`);
+      const recomputedSig = hmac384(signingSecret, 'arix-worm-audit-v1', `${worm.seq}:${recomputedHash}`);
       if (local.entryHash !== worm.entryHash || recomputedHash !== worm.entryHash || !safeHexEqual(local.sig || '', recomputedSig)) {
-        return { intact: false, alert: 'LOG_TAMPER_CONFIRMED', reason: `hash-mismatch-at-seq-${i + 1}` };
+        return { intact: false, alert: 'LOG_TAMPER_CONFIRMED', reason: `hash-mismatch-at-seq-${worm.seq}` };
       }
       expectedPrev = worm.entryHash;
     }

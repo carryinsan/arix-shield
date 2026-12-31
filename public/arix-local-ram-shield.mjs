@@ -52,6 +52,102 @@ function deepFreeze(value, seen = new WeakSet()) {
  * Rejects __proto__/constructor/prototype keys, NUL bytes, and lone UTF-16 surrogates,
  * then deep-freezes the parsed object so downstream code cannot mutate it.
  */
+function hasLoneSurrogate(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = str.charCodeAt(i + 1);
+      if (!(next >= 0xDC00 && next <= 0xDFFF)) return true;
+      i++;
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function detectDuplicateJsonKeys(raw, maxDepth = 32) {
+  let i = 0;
+  const len = raw.length;
+  const skipWs = () => {
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t' || raw[i] === '\r' || raw[i] === '\n')) i++;
+  };
+  const readString = () => {
+    if (raw[i] !== '"') throw Object.assign(new Error('Expected JSON string.'), { code: 'INVALID_JSON', statusCode: 400 });
+    const start = i++;
+    while (i < len) {
+      const ch = raw[i++];
+      if (ch === '\\') {
+        if (i >= len) throw Object.assign(new Error('Unterminated escape.'), { code: 'INVALID_JSON', statusCode: 400 });
+        i++;
+      } else if (ch === '"') {
+        const decoded = JSON.parse(raw.slice(start, i));
+        if (hasLoneSurrogate(decoded)) {
+          throw Object.assign(new Error('Lone UTF-16 surrogate rejected in canonical JSON.'), { code: 'INVALID_JSON_SURROGATE', statusCode: 400 });
+        }
+        return decoded;
+      }
+    }
+    throw Object.assign(new Error('Unterminated string.'), { code: 'INVALID_JSON', statusCode: 400 });
+  };
+  const walk = (depth) => {
+    if (depth > maxDepth) {
+      throw Object.assign(new Error(`Canonical JSON nesting depth exceeded limit (${maxDepth}).`), { code: 'CANONICAL_DEPTH_EXCEEDED', statusCode: 400 });
+    }
+    skipWs();
+    if (i >= len) throw Object.assign(new Error('Unexpected end of JSON.'), { code: 'INVALID_JSON', statusCode: 400 });
+    const ch = raw[i];
+    if (ch === '{') {
+      i++;
+      const keys = new Set();
+      skipWs();
+      if (raw[i] === '}') { i++; return; }
+      while (i < len) {
+        skipWs();
+        const key = readString();
+        if (FORBIDDEN_KEYS.has(key)) {
+          throw Object.assign(new Error(`Prototype pollution key "${key}" rejected.`), { code: 'PROTOTYPE_POLLUTION', statusCode: 403 });
+        }
+        if (key.includes('\u0000')) {
+          throw Object.assign(new Error('NUL byte rejected in canonical JSON key.'), { code: 'INVALID_JSON_NUL', statusCode: 400 });
+        }
+        if (keys.has(key)) {
+          throw Object.assign(new Error(`Duplicate JSON key "${key}" rejected.`), { code: 'DUPLICATE_JSON_KEY', statusCode: 400 });
+        }
+        keys.add(key);
+        skipWs();
+        if (raw[i] !== ':') throw Object.assign(new Error('Expected colon.'), { code: 'INVALID_JSON', statusCode: 400 });
+        i++;
+        walk(depth + 1);
+        skipWs();
+        if (raw[i] === ',') { i++; continue; }
+        if (raw[i] === '}') { i++; return; }
+        throw Object.assign(new Error('Expected comma or closing brace.'), { code: 'INVALID_JSON', statusCode: 400 });
+      }
+    } else if (ch === '[') {
+      i++;
+      skipWs();
+      if (raw[i] === ']') { i++; return; }
+      while (i < len) {
+        walk(depth + 1);
+        skipWs();
+        if (raw[i] === ',') { i++; continue; }
+        if (raw[i] === ']') { i++; return; }
+        throw Object.assign(new Error('Expected comma or closing bracket.'), { code: 'INVALID_JSON', statusCode: 400 });
+      }
+    } else if (ch === '"') {
+      readString();
+    } else {
+      while (i < len && !',}] \t\r\n'.includes(raw[i])) i++;
+    }
+  };
+  walk(0);
+  skipWs();
+  if (i !== len) {
+    throw Object.assign(new Error('Trailing non-whitespace bytes after JSON payload.'), { code: 'INVALID_JSON_TRAILING', statusCode: 400 });
+  }
+}
+
 export function parseCanonicalJsonFrozen(rawText, { maxBytes = 1024 * 1024 } = {}) {
   if (typeof rawText !== 'string') throw new TypeError('Expected JSON string.');
   if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
@@ -60,6 +156,10 @@ export function parseCanonicalJsonFrozen(rawText, { maxBytes = 1024 * 1024 } = {
   if (rawText.includes('\u0000')) {
     throw Object.assign(new Error('NUL byte rejected in canonical JSON.'), { code: 'INVALID_JSON_NUL', statusCode: 400 });
   }
+  if (hasLoneSurrogate(rawText)) {
+    throw Object.assign(new Error('Lone UTF-16 surrogate rejected in canonical JSON.'), { code: 'INVALID_JSON_SURROGATE', statusCode: 400 });
+  }
+  detectDuplicateJsonKeys(rawText);
   const parsed = JSON.parse(rawText, (key, value) => {
     if (FORBIDDEN_KEYS.has(key)) {
       throw Object.assign(new Error(`Prototype pollution key "${key}" rejected.`), { code: 'PROTOTYPE_POLLUTION', statusCode: 403 });
@@ -169,7 +269,6 @@ export function normalizeSqlAstShape(sql) {
     .replace(/--[^\n]*/g, ' ')
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/'(?:''|[^'])*'/g, '?')
-    .replace(/"(?:""|[^"])*"/g, '?')
     .replace(/\$\d+/g, '?')
     .replace(/\b\d+(?:\.\d+)?\b/g, '?')
     .replace(/\bIN\s*\(\s*\?(?:\s*,\s*\?)*\s*\)/gi, 'IN (?)')
@@ -179,6 +278,12 @@ export function normalizeSqlAstShape(sql) {
 }
 
 const SQL_MUTATION_RE = /^\s*(?:INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|MERGE|REPLACE)\b/i;
+const SQL_CTE_MUTATION_RE = /\bWITH\b[\s\S]*?\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE)\b/i;
+
+function hasStackedSqlStatements(normalizedSql) {
+  const trimmed = String(normalizedSql || '').replace(/;+\s*$/, '');
+  return trimmed.includes(';');
+}
 
 export function createSqlAstPinner({ mode = 'shadow', allowedShapes = [] } = {}) {
   const pinned = new Set(allowedShapes.map(normalizeSqlAstShape));
@@ -188,7 +293,7 @@ export function createSqlAstPinner({ mode = 'shadow', allowedShapes = [] } = {})
     checkQuery(sql, { httpMethod = 'POST' } = {}) {
       const normalized = normalizeSqlAstShape(sql);
       const method = String(httpMethod || 'POST').toUpperCase();
-      if (['GET', 'HEAD', 'OPTIONS'].includes(method) && SQL_MUTATION_RE.test(normalized)) {
+      if (['GET', 'HEAD', 'OPTIONS'].includes(method) && (SQL_MUTATION_RE.test(normalized) || SQL_CTE_MUTATION_RE.test(normalized) || hasStackedSqlStatements(normalized))) {
         throw Object.assign(
           new Error(`SQL write blocked during ${method} request (Method Purity violation).`),
           { code: 'GET_SQL_MUTATION_BLOCKED', statusCode: 403 }

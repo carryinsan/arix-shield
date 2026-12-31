@@ -193,7 +193,15 @@ export function installNodeHttpEgressGuard({ allowedDomains = null, allowedPorts
       if (!host) host = options.hostname || options.host || '';
       if (options.port) port = Number(options.port);
     }
-    host = String(host).split(':')[0];
+    const rawHost = String(host || '').trim();
+    if (rawHost.startsWith('[')) {
+      const endBracket = rawHost.indexOf(']');
+      host = endBracket > 0 ? rawHost.slice(1, endBracket) : rawHost;
+    } else if (isIP(rawHost) === 6) {
+      host = rawHost;
+    } else {
+      host = rawHost.split(':')[0];
+    }
     if (isHostBlockedForHttpEgress(host, allowedDomains)) {
       throw new Error(`ArixShield node:${transportName} egress firewall blocked destination "${host}".`);
     }

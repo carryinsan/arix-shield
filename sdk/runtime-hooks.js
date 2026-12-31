@@ -10,7 +10,7 @@ import { isIP } from 'node:net';
 const runtimeEventChannel = diagnosticsChannel.channel('arixshield:runtime');
 
 const PRIVATE_V4_RE = /^(?:0\.|10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
-const PRIVATE_V6_RE = /^(?:::1$|::|fc|fd|fe[89ab]|::ffff:(?:10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.))/i;
+const PRIVATE_V6_RE = /^(?:::1$|::$|fc|fd|fe[89ab]|::ffff:(?:0\.|10\.|127\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|::ffff:(?:7f|0a|a9fe|c0a8|ac1[0-9a-f]|64[4-7][0-9a-f]))/i;
 
 function shannonEntropy(str) {
   if (!str) return 0;
@@ -42,12 +42,33 @@ export function extractAutoAllowedHosts(env = process.env) {
 }
 
 export function isPrivateOrMetadataAddress(host) {
-  const cleaned = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const cleaned = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!cleaned) return false;
   if (cleaned === 'localhost' || cleaned === 'metadata.google.internal' || cleaned === '169.254.169.254') return true;
   const family = isIP(cleaned);
   if (family === 4) return PRIVATE_V4_RE.test(cleaned);
-  if (family === 6) return PRIVATE_V6_RE.test(cleaned);
+  if (family === 6) {
+    let canonical = cleaned;
+    try {
+      canonical = new URL(`http://[${cleaned}]/`).hostname.replace(/^\[|\]$/g, '');
+    } catch {}
+    if (PRIVATE_V6_RE.test(canonical)) return true;
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(canonical);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+      return PRIVATE_V4_RE.test(v4);
+    }
+    return false;
+  }
+  // Canonicalize alternative IPv4 encodings (decimal, hex, octal, shorthand) via WHATWG URL parser
+  if (/^[0-9a-fx.]+$/i.test(cleaned)) {
+    try {
+      const parsedHost = new URL(`http://${cleaned}/`).hostname;
+      if (isIP(parsedHost) === 4) return PRIVATE_V4_RE.test(parsedHost);
+    } catch {}
+  }
   return false;
 }
 
@@ -103,8 +124,18 @@ export function installRuntimeInstrumentation({
     tlsConnect: targetTls?.connect,
     dnsLookup: targetDns?.lookup,
     dnsResolve: targetDns?.resolve,
+    dnsResolve4: targetDns?.resolve4,
+    dnsResolve6: targetDns?.resolve6,
+    dnsResolveAny: targetDns?.resolveAny,
+    dnsResolveTxt: targetDns?.resolveTxt,
+    dnsResolveCname: targetDns?.resolveCname,
     dnsPromisesLookup: targetDns?.promises?.lookup,
     dnsPromisesResolve: targetDns?.promises?.resolve,
+    dnsPromisesResolve4: targetDns?.promises?.resolve4,
+    dnsPromisesResolve6: targetDns?.promises?.resolve6,
+    dnsPromisesResolveAny: targetDns?.promises?.resolveAny,
+    dnsPromisesResolveTxt: targetDns?.promises?.resolveTxt,
+    dnsPromisesResolveCname: targetDns?.promises?.resolveCname,
     spawn: targetChildProcess?.spawn,
     exec: targetChildProcess?.exec,
     execFile: targetChildProcess?.execFile,
@@ -167,17 +198,26 @@ export function installRuntimeInstrumentation({
       return orig.dnsLookup.call(this, hostname, ...rest);
     });
   }
-  if (typeof orig.dnsResolve === 'function') {
-    assign(targetDns, 'resolve', function arixDnsResolve(hostname, ...rest) {
-      const check = inspectDnsHostname(hostname, { allowedHosts: allowSet });
-      if (!check.allowed) {
-        publish({ type: 'DNS_BLOCKED', code: check.code });
-        const err = new Error(`ArixShield DNS guard blocked resolve (${check.code}).`);
-        err.code = check.code;
-        throw err;
-      }
-      return orig.dnsResolve.call(this, hostname, ...rest);
-    });
+  for (const [methodName, origFn] of [
+    ['resolve', orig.dnsResolve],
+    ['resolve4', orig.dnsResolve4],
+    ['resolve6', orig.dnsResolve6],
+    ['resolveAny', orig.dnsResolveAny],
+    ['resolveTxt', orig.dnsResolveTxt],
+    ['resolveCname', orig.dnsResolveCname]
+  ]) {
+    if (typeof origFn === 'function') {
+      assign(targetDns, methodName, function arixDnsResolveGuarded(hostname, ...rest) {
+        const check = inspectDnsHostname(hostname, { allowedHosts: allowSet });
+        if (!check.allowed) {
+          publish({ type: 'DNS_BLOCKED', code: check.code });
+          const err = new Error(`ArixShield DNS guard blocked ${methodName} (${check.code}).`);
+          err.code = check.code;
+          throw err;
+        }
+        return origFn.call(this, hostname, ...rest);
+      });
+    }
   }
 
   const guardChildProcess = (name, originalFn) => function arixChildProcessGuard(...args) {
@@ -203,17 +243,26 @@ export function installRuntimeInstrumentation({
       return orig.dnsPromisesLookup.call(this, hostname, ...rest);
     });
   }
-  if (typeof orig.dnsPromisesResolve === 'function') {
-    assign(targetDns.promises, 'resolve', async function arixDnsPromisesResolve(hostname, ...rest) {
-      const check = inspectDnsHostname(hostname, { allowedHosts: allowSet });
-      if (!check.allowed) {
-        publish({ type: 'DNS_BLOCKED', code: check.code });
-        const err = new Error(`ArixShield DNS guard blocked promises.resolve (${check.code}).`);
-        err.code = check.code;
-        throw err;
-      }
-      return orig.dnsPromisesResolve.call(this, hostname, ...rest);
-    });
+  for (const [methodName, origFn] of [
+    ['resolve', orig.dnsPromisesResolve],
+    ['resolve4', orig.dnsPromisesResolve4],
+    ['resolve6', orig.dnsPromisesResolve6],
+    ['resolveAny', orig.dnsPromisesResolveAny],
+    ['resolveTxt', orig.dnsPromisesResolveTxt],
+    ['resolveCname', orig.dnsPromisesResolveCname]
+  ]) {
+    if (typeof origFn === 'function') {
+      assign(targetDns.promises, methodName, async function arixDnsPromisesResolveGuarded(hostname, ...rest) {
+        const check = inspectDnsHostname(hostname, { allowedHosts: allowSet });
+        if (!check.allowed) {
+          publish({ type: 'DNS_BLOCKED', code: check.code });
+          const err = new Error(`ArixShield DNS guard blocked promises.${methodName} (${check.code}).`);
+          err.code = check.code;
+          throw err;
+        }
+        return origFn.call(this, hostname, ...rest);
+      });
+    }
   }
 
   for (const [key, fn] of [
@@ -243,8 +292,18 @@ export function installRuntimeInstrumentation({
       if (orig.tlsConnect) targetTls.connect = orig.tlsConnect;
       if (orig.dnsLookup) targetDns.lookup = orig.dnsLookup;
       if (orig.dnsResolve) targetDns.resolve = orig.dnsResolve;
+      if (orig.dnsResolve4) targetDns.resolve4 = orig.dnsResolve4;
+      if (orig.dnsResolve6) targetDns.resolve6 = orig.dnsResolve6;
+      if (orig.dnsResolveAny) targetDns.resolveAny = orig.dnsResolveAny;
+      if (orig.dnsResolveTxt) targetDns.resolveTxt = orig.dnsResolveTxt;
+      if (orig.dnsResolveCname) targetDns.resolveCname = orig.dnsResolveCname;
       if (orig.dnsPromisesLookup && targetDns?.promises) targetDns.promises.lookup = orig.dnsPromisesLookup;
       if (orig.dnsPromisesResolve && targetDns?.promises) targetDns.promises.resolve = orig.dnsPromisesResolve;
+      if (orig.dnsPromisesResolve4 && targetDns?.promises) targetDns.promises.resolve4 = orig.dnsPromisesResolve4;
+      if (orig.dnsPromisesResolve6 && targetDns?.promises) targetDns.promises.resolve6 = orig.dnsPromisesResolve6;
+      if (orig.dnsPromisesResolveAny && targetDns?.promises) targetDns.promises.resolveAny = orig.dnsPromisesResolveAny;
+      if (orig.dnsPromisesResolveTxt && targetDns?.promises) targetDns.promises.resolveTxt = orig.dnsPromisesResolveTxt;
+      if (orig.dnsPromisesResolveCname && targetDns?.promises) targetDns.promises.resolveCname = orig.dnsPromisesResolveCname;
       if (orig.spawn) targetChildProcess.spawn = orig.spawn;
       if (orig.exec) targetChildProcess.exec = orig.exec;
       if (orig.execFile) targetChildProcess.execFile = orig.execFile;

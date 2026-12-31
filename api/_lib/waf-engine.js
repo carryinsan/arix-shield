@@ -257,7 +257,7 @@ export function canonicalizeSecurityText(value) {
 
 function tokenizeGrammar(input) {
   const tokens = [];
-  const matcher = /--[^\r\n]*|#[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'])*'|"(?:""|\\.|[^"])*"|0x[0-9a-f]+|\b\d+(?:\.\d+)?\b|[a-z_][a-z0-9_$]*|!=|<>|<=|>=|\|\||&&|[=<>]|[^\s]/gi;
+  const matcher = /--[^\r\n]*|#[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|0x[0-9a-f]+|\b\d+(?:\.\d+)?\b|[a-z_][a-z0-9_$]*|!=|<>|<=|>=|\|\||&&|[=<>]|[^\s]/gi;
   let match;
   while ((match = matcher.exec(input)) !== null) {
     const raw = match[0];
@@ -780,7 +780,8 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
     if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) add('XML_DTD_XXE', 'XXE', 'critical', 'DOCTYPE and ENTITY declarations are forbidden in XML payloads.');
   }
   uploadFindings(contentType, rawBody, add);
-  const graphqlQuery = body && typeof body === 'object' && typeof body.query === 'string' ? body.query : (/\/graphql(?:\/|$)/i.test(new URL(String(url), 'https://arixshield.invalid').pathname) && typeof body === 'string' ? body : null);
+  const safePathname = (() => { try { return new URL(String(url), 'https://arixshield.invalid').pathname; } catch { return String(url || '').split('?')[0]; } })();
+  const graphqlQuery = body && typeof body === 'object' && typeof body.query === 'string' ? body.query : (/\/graphql(?:\/|$)/i.test(safePathname) && typeof body === 'string' ? body : null);
   if (graphqlQuery) {
     const limits = graphqlLimits(graphqlQuery);
     if (limits.depth > 8) add('GRAPHQL_DEPTH', 'GRAPHQL', 'high', 'GraphQL selection nesting exceeds depth 8.');

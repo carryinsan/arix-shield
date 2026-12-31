@@ -465,7 +465,8 @@ export function createElasticBreathingShield({
   defaultBaseLimit = 120,
   maxExpansionMultiplier = 6,
   minContractionMultiplier = 0.25,
-  basePowDifficulty = 14
+  basePowDifficulty = 14,
+  maxRoutes = 5000
 } = {}) {
   const routes = new Map();
 
@@ -473,6 +474,10 @@ export function createElasticBreathingShield({
     const key = normalizeRoute(route);
     let state = routes.get(key);
     if (!state) {
+      if (routes.size >= maxRoutes) {
+        const oldest = routes.keys().next().value;
+        if (oldest !== undefined) routes.delete(oldest);
+      }
       state = {
         route: key,
         samples: 0,
@@ -613,12 +618,21 @@ export function createSelfRescueEngine({
   env = process.env,
   secret = null,
   defaultDifficultyBits = 10,
-  receiptTtlMs = 60_000
+  receiptTtlMs = 60_000,
+  maxChallenges = 5000,
+  maxRescuedPatterns = 5000
 } = {}) {
   const signingKey = resolveAdaptiveSecret(env, secret);
   const challenges = new Map();
   const rescuedPatterns = new Map();
   const consumedReceiptJtis = new Map();
+  const boundedSet = (map, k, v, cap) => {
+    if (!map.has(k) && map.size >= cap) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(k, v);
+  };
 
   function signReceiptPayload(payloadB64) {
     return createHmac('sha256', signingKey).update(`arix-innocence-v1:${payloadB64}`).digest('hex');
@@ -657,7 +671,8 @@ export function createSelfRescueEngine({
         humanTapRequired: Boolean(humanTapRequired),
         expiresAt: now + 60_000
       });
-      challenges.set(challengeId, record);
+      for (const [cid, c] of challenges) { if (now > c.expiresAt) challenges.delete(cid); else break; }
+      boundedSet(challenges, challengeId, record, maxChallenges);
       return Object.freeze({ allowed: true, challenge: record });
     },
 
@@ -697,12 +712,12 @@ export function createSelfRescueEngine({
       const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
       const sig = signReceiptPayload(payloadB64);
       const receipt = `${payloadB64}.${sig}`;
-      rescuedPatterns.set(`${challenge.deviceKeyThumbprint}::${challenge.route}`, {
+      boundedSet(rescuedPatterns, `${challenge.deviceKeyThumbprint}::${challenge.route}`, {
         route: challenge.route,
         reason: challenge.reason,
         rescuedAt: now,
         expiresAt: payload.exp
-      });
+      }, maxRescuedPatterns);
       return Object.freeze({ ok: true, receipt, expiresAt: payload.exp, route: challenge.route });
     },
 
@@ -791,10 +806,18 @@ export function createSurgicalQuarantineEngine({
   sizeSpikeMultiplier = 50,
   minSpikeBytes = 4096,
   emailLeakThreshold = 5,
-  maxRows = 50
+  maxRows = 50,
+  maxRoutes = 5000
 } = {}) {
   const baselines = new Map();
   const quarantined = new Map();
+  const boundedPut = (map, k, v) => {
+    if (!map.has(k) && map.size >= maxRoutes) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(k, v);
+  };
 
   return Object.freeze({
     inspectRouteResponse({ route, body, now = Date.now() } = {}) {
@@ -828,7 +851,7 @@ export function createSurgicalQuarantineEngine({
           strictOutboundDlp: true,
           adminStepUpRequired: true
         });
-        quarantined.set(key, record);
+        boundedPut(quarantined, key, record);
         return Object.freeze({
           triggered: true,
           quarantined: true,
@@ -839,7 +862,7 @@ export function createSurgicalQuarantineEngine({
       }
 
       if (!baseline) {
-        baselines.set(key, { ewmaBytes: Math.max(64, byteLength), samples: 1 });
+        boundedPut(baselines, key, { ewmaBytes: Math.max(64, byteLength), samples: 1 });
       } else {
         baseline.ewmaBytes = 0.2 * byteLength + 0.8 * baseline.ewmaBytes;
         baseline.samples += 1;

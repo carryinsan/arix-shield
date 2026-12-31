@@ -225,6 +225,8 @@ async function handler(req, res) {
     const body = await readJson(req, 12_000);
 
     if (body.action === 'toggle-mode') {
+      const stepUp = await verifyStepUpCredentials({ ownerId: auth.session?.ownerId || project.ownerId, projectId: project.id, password: body.password, totpCode: body.totpCode, passkeyChallenge: body.passkeyChallenge, passkeyCredential: body.passkeyCredential, req });
+      if (!stepUp.ok) return sendJson(res, stepUp.status, { error: stepUp.error, stepUpRequired: stepUp.stepUpRequired === true, ...(stepUp.challengeType ? { challengeType: stepUp.challengeType } : {}) });
       const requested = String(body.mode || '').toUpperCase();
       const targetMode = (requested === 'OBSERVE' || requested === 'DRY_RUN') ? 'DRY_RUN' : 'ENFORCE';
       const previousPolicy = { ...(project.policy || {}) };

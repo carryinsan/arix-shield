@@ -456,7 +456,12 @@ export function createArixShield(options = {}) {
       const host = String(req.headers?.host || req.headers?.[':authority'] || req.hostname || 'localhost').replace(/[\r\n]/g, '');
       if (!projectId || !host) return sendDecision(res, 503, { error: 'ArixShield project identity or request host is unavailable.' });
       if (Number(req.headers?.['content-length'] || 0) > 0 && !rawBody) return sendDecision(res, 400, { error: 'Request-bound DPoP requires a raw-body parser hook (req.rawBody).'});
-      const absoluteUrl = new URL(req.originalUrl || req.url || '/', `${proto}://${host}`).href;
+      let absoluteUrl;
+      try {
+        absoluteUrl = new URL(req.originalUrl || req.url || '/', `${proto}://${host}`).href;
+      } catch {
+        return sendDecision(res, 400, { error: 'Invalid request host or URL.' });
+      }
       const clearance = await validateClearanceRequest({ headers: req.headers, method, url: absoluteUrl, bodyBytes: rawBody || new Uint8Array(), projectId, clientIp, botProtection: options.botProtection || {}, consumeSingleUse: async (nonce) => (await serverAction(endpoint, serverKey, { action: 'consume-clearance', nonce })).consumed === true, consumeProofReplay: async (nonce) => (await serverAction(endpoint, serverKey, { action: 'consume-dpop', nonce })).consumed === true });
       if (!clearance.valid) return sendDecision(res, clearance.unavailable ? 503 : 403, { error: 'Valid single-use browser clearance and request-bound DPoP are required.' });
       dpopVerified = true;

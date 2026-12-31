@@ -212,8 +212,12 @@ export function verifyIntentCapsule(token, {
 
   const violations = [];
   if (requestedTool && !body.allowedTools.includes(String(requestedTool))) violations.push(`TOOL_NOT_IN_CAPSULE:${requestedTool}`);
-  if (Number(stepIndex) > body.maxSteps) violations.push('MAX_STEPS_EXCEEDED');
-  if (Number(toolCallCount) > body.maxToolCalls) violations.push('MAX_TOOL_CALLS_EXCEEDED');
+  const step = Number(stepIndex);
+  const calls = Number(toolCallCount);
+  if (!Number.isSafeInteger(step) || step < 0) violations.push('INVALID_STEP_COUNT');
+  else if (step > body.maxSteps) violations.push('MAX_STEPS_EXCEEDED');
+  if (!Number.isSafeInteger(calls) || calls < 0) violations.push('INVALID_TOOL_CALL_COUNT');
+  else if (calls > body.maxToolCalls) violations.push('MAX_TOOL_CALLS_EXCEEDED');
 
   const effectiveMode = mode || body.mode || 'enforce';
   if (violations.length > 0) {
@@ -235,7 +239,7 @@ export function signRagChunk({ chunkId, content, sourceTrust = 'trusted', tenant
   }
   const trust = sourceTrust === 'trusted' ? 'trusted' : 'untrusted';
   const contentHash = createHash('sha256').update(content).digest('hex');
-  const payload = `${chunkId}:${tenantId}:${trust}:${contentHash}:${now}`;
+  const payload = JSON.stringify([String(chunkId), String(tenantId), trust, contentHash, now]);
   const signature = createHmac('sha256', secret).update(payload).digest('base64url');
   return Object.freeze({ chunkId: String(chunkId), content, sourceTrust: trust, tenantId: String(tenantId), contentHash, signedAt: now, signature });
 }
@@ -249,7 +253,7 @@ export function verifyRagProvenance(chunk, { secret, tenantId, targetOperation =
     return Object.freeze({ allowed: false, quarantined: op === 'write', tainted: true, code: 'RAG_SECRET_MISSING' });
   }
   const expectedHash = createHash('sha256').update(chunk.content).digest('hex');
-  const payload = `${chunk.chunkId}:${chunk.tenantId}:${chunk.sourceTrust}:${expectedHash}:${chunk.signedAt}`;
+  const payload = JSON.stringify([String(chunk.chunkId), String(chunk.tenantId), chunk.sourceTrust, expectedHash, chunk.signedAt]);
   const expectedSig = createHmac('sha256', secret).update(payload).digest();
   const actualSig = Buffer.from(String(chunk.signature || ''), 'base64url');
   const sigValid = actualSig.length === expectedSig.length && timingSafeEqual(actualSig, expectedSig) && chunk.contentHash === expectedHash && (!tenantId || String(chunk.tenantId) === String(tenantId));
@@ -269,8 +273,19 @@ export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = 
   const raw = String(markdown ?? '');
   const allowSet = new Set((Array.isArray(allowedDomains) ? allowedDomains : []).map((d) => String(d).trim().toLowerCase()).filter(Boolean));
   const isAllowedUrl = (urlStr) => {
-    const trimmed = String(urlStr || '').trim();
-    if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('#') || trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+    const trimmed = String(urlStr || '').trim().replace(/^<|>$/g, '');
+    if (!trimmed) return true;
+    if (trimmed.startsWith('//')) {
+      try {
+        const parsed = new URL(`https:${trimmed}`);
+        const host = parsed.hostname.toLowerCase();
+        for (const allowed of allowSet) {
+          if (host === allowed || (allowed.startsWith('*.') && host.endsWith(allowed.slice(1)))) return true;
+        }
+        return false;
+      } catch { return false; }
+    }
+    if (trimmed.startsWith('/') || trimmed.startsWith('#') || trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
     try {
       const parsed = new URL(trimmed);
       if (!['http:', 'https:'].includes(parsed.protocol)) return false;
@@ -283,18 +298,72 @@ export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = 
   };
   let strippedImages = 0;
   let strippedLinks = 0;
-  // Strip external markdown images ![alt](url) unless allowlisted
-  let sanitized = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (match, alt, url) => {
+
+  // 1. Bracket-balanced scanner for markdown images ![alt [nested]](url)
+  const scanBalancedImages = (text) => {
+    let out = '';
+    let i = 0;
+    while (i < text.length) {
+      if (text[i] === '!' && text[i + 1] === '[') {
+        let depth = 1;
+        let j = i + 2;
+        while (j < text.length && depth > 0) {
+          if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+          if (text[j] === '[') depth++;
+          else if (text[j] === ']') depth--;
+          j++;
+        }
+        if (depth === 0 && text[j] === '(') {
+          const alt = text.slice(i + 2, j - 1);
+          const closeParen = text.indexOf(')', j + 1);
+          if (closeParen !== -1) {
+            const inner = text.slice(j + 1, closeParen).trim();
+            const url = inner.split(/\s+/)[0] || '';
+            if (!isAllowedUrl(url)) {
+              strippedImages++;
+              out += alt ? `[image blocked: ${alt}]` : '[image blocked]';
+              i = closeParen + 1;
+              continue;
+            }
+          }
+        }
+      }
+      out += text[i++];
+    }
+    return out;
+  };
+
+  let sanitized = scanBalancedImages(raw);
+
+  // 2. Strip HTML <img ...> tags pointing to non-allowlisted or protocol-relative URLs
+  sanitized = sanitized.replace(/<img\b([^>]*)>/gi, (match, attrs) => {
+    const srcMatch = String(attrs || '').match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const url = srcMatch ? (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '') : '';
+    if (url && isAllowedUrl(url)) return match;
+    strippedImages++;
+    return '[image blocked]';
+  });
+
+  // 3. Neutralize Markdown reference-style link/image definitions [ref]: https://... or //example.com/...
+  sanitized = sanitized.replace(/^(\s*\[[^\]]+\]:\s*)(\S+)(.*)$/gim, (match, prefix, url) => {
     if (isAllowedUrl(url)) return match;
     strippedImages++;
-    return alt ? `[image blocked: ${alt}]` : '[image blocked]';
+    return `${prefix}[url blocked]`;
   });
-  // Neutralize suspicious external markdown links carrying long query/secret payloads unless allowlisted
-  sanitized = sanitized.replace(/(?<!!)\[([^\]]+)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)/gi, (match, label, url) => {
+
+  // 4. Neutralize bare protocol-relative bracketed URLs like [//evil.example/pixel.png]
+  sanitized = sanitized.replace(/\[(\/\/[^\]\s]+)\]/g, (match, url) => {
+    if (isAllowedUrl(url)) return match;
+    strippedLinks++;
+    return '[external link blocked]';
+  });
+
+  // 5. Neutralize suspicious external markdown links carrying long query/secret payloads or protocol-relative URLs
+  sanitized = sanitized.replace(/(?<!!)\[([^\]]+)\]\(((?:https?:)?\/\/[^)\s]+)(?:\s+"[^"]*")?\)/gi, (match, label, url) => {
     if (isAllowedUrl(url)) return match;
     try {
-      const parsed = new URL(url);
-      const hasSuspiciousQuery = parsed.search.length > 48 || /[?&](?:token|key|secret|data|exfil|leak|pwd|cookie|session)=/i.test(parsed.search);
+      const parsed = new URL(url.startsWith('//') ? `https:${url}` : url);
+      const hasSuspiciousQuery = url.startsWith('//') || parsed.search.length > 48 || /[?&](?:token|key|secret|data|exfil|leak|pwd|cookie|session)=/i.test(parsed.search);
       if (hasSuspiciousQuery) {
         strippedLinks++;
         return `${label} [external tracking link blocked]`;
@@ -313,13 +382,22 @@ export function scanToolArgumentsForEncodedSecrets(args) {
   const inspectString = (value, path) => {
     if (typeof value !== 'string' || !value) return;
     const candidates = [{ encoding: 'raw', text: value }];
-    // URL-decoded candidate
+    // Iterative URL-decoded candidate (up to 3 passes)
     if (/%[0-9a-f]{2}/i.test(value)) {
-      try { const decoded = decodeURIComponent(value); if (decoded !== value) candidates.push({ encoding: 'urlencoded', text: decoded }); } catch {}
+      let cur = value;
+      for (let pass = 0; pass < 3; pass++) {
+        try {
+          const next = decodeURIComponent(cur);
+          if (next === cur) break;
+          cur = next;
+        } catch { break; }
+      }
+      if (cur !== value) candidates.push({ encoding: 'urlencoded', text: cur });
     }
+    const isLowEntropyToken = (tok) => new Set(tok).size <= 4;
     // Base64 candidate
-    const b64Matches = value.match(/[A-Za-z0-9+/_-]{24,}={0,2}/g) || [];
-    for (const token of b64Matches.slice(0, 8)) {
+    const b64Matches = (value.match(/[A-Za-z0-9+/_-]{24,}={0,2}/g) || []).filter((t) => !isLowEntropyToken(t));
+    for (const token of b64Matches.slice(0, 64)) {
       try {
         const normalized = token.replace(/-/g, '+').replace(/_/g, '/');
         const decoded = Buffer.from(normalized, 'base64').toString('utf8');
@@ -329,8 +407,8 @@ export function scanToolArgumentsForEncodedSecrets(args) {
       } catch {}
     }
     // Hex candidate
-    const hexMatches = value.match(/\b[0-9a-f]{24,}\b/gi) || [];
-    for (const token of hexMatches.slice(0, 8)) {
+    const hexMatches = (value.match(/\b[0-9a-f]{24,}\b/gi) || []).filter((t) => !isLowEntropyToken(t));
+    for (const token of hexMatches.slice(0, 64)) {
       if (token.length % 2 === 0) {
         try {
           const decoded = Buffer.from(token, 'hex').toString('utf8');
@@ -413,7 +491,7 @@ export function verifyEphemeralAgentToken(token, {
   if (body.schema !== 'arix.nhi-ephemeral.v1' || body.exp < now) return { valid: false, code: 'NHI_TOKEN_EXPIRED' };
   if (taskId && body.taskId !== String(taskId)) return { valid: false, code: 'NHI_TASK_MISMATCH' };
   if (tenantId && body.tenantId !== String(tenantId)) return { valid: false, code: 'NHI_TENANT_MISMATCH' };
-  if (requestedTool && body.allowedTools.length > 0 && !body.allowedTools.includes(String(requestedTool))) return { valid: false, code: 'NHI_TOOL_DENIED' };
-  if (requestedResource && body.allowedResources.length > 0 && !body.allowedResources.includes(String(requestedResource))) return { valid: false, code: 'NHI_RESOURCE_DENIED' };
+  if (requestedTool && (!Array.isArray(body.allowedTools) || (!body.allowedTools.includes(String(requestedTool)) && !body.allowedTools.includes('*')))) return { valid: false, code: 'NHI_TOOL_DENIED' };
+  if (requestedResource && (!Array.isArray(body.allowedResources) || (!body.allowedResources.includes(String(requestedResource)) && !body.allowedResources.includes('*')))) return { valid: false, code: 'NHI_RESOURCE_DENIED' };
   return Object.freeze({ valid: true, claims: body });
 }

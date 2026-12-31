@@ -1,12 +1,15 @@
 import { randomBytes } from 'node:crypto';
 
-const PRODUCTION_DARK_PATH_RE = /^(?:\/swagger(?:\/|$)|\/openapi\.json$|\/api-docs(?:\/|$)|\/graphql\/playground(?:\/|$))|\.map$/i;
+const PRODUCTION_DARK_PATH_RE = /^(?:\/swagger(?:\/|$)|\/openapi\.json(?:\/|$)|\/api-docs(?:\/|$)|\/graphql\/playground(?:\/|$))|\.map$/i;
 
 const LEAK_SIGNATURES = [
   /\bat\s+(?:async\s+)?[\w.$<>]+\s+\((?:\/|[A-Za-z]:\\|file:\/\/\/)[^)]+:\d+:\d+\)/,
-  /\bat\s+(?:\/app\/|\/var\/task\/|\/usr\/|file:\/\/\/)[^\s]+:\d+:\d+/,
+  /\bat\s+(?:\/|[A-Za-z]:\\|file:\/\/\/)[^\s)]+:\d+:\d+/,
   /\bSQLSTATE\[[0-9A-Z]{5}\]/i,
   /\bsyntax error at or near\b/i,
+  /\brelation\s+"[^"]+"\s+does not exist\b/i,
+  /\bduplicate key value violates unique constraint\b/i,
+  /\byou have an error in your sql syntax\b/i,
   /\bPrismaClient(?:KnownRequest|UnknownRequest|Validation|Initialization)Error\b/,
   /\b(?:pg_catalog|information_schema|ORA-\d{5}|MySQL server version for the right syntax|SQLITE_ERROR)\b/i,
   /\bnode_modules\/[\w@/-]+\.(?:js|mjs|cjs):\d+/
@@ -23,7 +26,21 @@ export const FINGERPRINT_HEADERS_TO_STRIP = Object.freeze([
 
 export function shouldHideProductionSurface(pathname, { nodeEnv = process.env.NODE_ENV || 'production' } = {}) {
   if (String(nodeEnv).toLowerCase() === 'development') return false;
-  const clean = String(pathname || '/').split('?')[0];
+  let clean = String(pathname || '/').split('?')[0];
+  for (let pass = 0; pass < 2; pass++) {
+    try {
+      const decoded = decodeURIComponent(clean);
+      if (decoded === clean) break;
+      clean = decoded;
+    } catch {
+      break;
+    }
+  }
+  clean = clean.replace(/\\/g, '/');
+  try {
+    clean = new URL(clean, 'https://arix.invalid').pathname;
+  } catch {}
+  clean = clean.replace(/\/{2,}/g, '/');
   return PRODUCTION_DARK_PATH_RE.test(clean);
 }
 
