@@ -294,9 +294,9 @@ export function compileLinearRegex(pattern, { ignoreCase = true, maxInputBytes =
   const nStates = prog.length;
   const anchoredStart = source.startsWith('^');
 
-  function test(input, { maxSteps = 500_000, deadlineMs = null } = {}) {
-    const str = String(input ?? '');
-    const limit = Math.min(str.length, maxInputBytes);
+  function runChunk(str, { maxSteps = null, deadlineMs = null } = {}) {
+    const effectiveMaxSteps = maxSteps !== null && maxSteps !== undefined ? maxSteps : Math.max(500_000, str.length * 32);
+    const limit = str.length;
     const seen = new Int32Array(nStates);
     let gen = 0;
     let current = [];
@@ -330,10 +330,10 @@ export function compileLinearRegex(pattern, { ignoreCase = true, maxInputBytes =
 
     for (let i = 0; i <= limit; i++) {
       if (deadlineMs !== null && (i & 255) === 0 && Date.now() > deadlineMs) {
-        return false;
+        return { matched: false, budgetExceeded: true, truncated: true, reason: 'deadline' };
       }
       for (let k = 0; k < current.length; k++) {
-        if (prog[current[k]].op === OP.MATCH) return true;
+        if (prog[current[k]].op === OP.MATCH) return { matched: true, budgetExceeded: false, truncated: false, reason: 'match' };
       }
       if (i === limit) break;
       const rawCode = str.charCodeAt(i);
@@ -342,7 +342,7 @@ export function compileLinearRegex(pattern, { ignoreCase = true, maxInputBytes =
       gen++;
       for (let k = 0; k < current.length; k++) {
         steps++;
-        if (steps > maxSteps) return false;
+        if (steps > effectiveMaxSteps) return { matched: false, budgetExceeded: true, truncated: true, reason: 'step_limit' };
         const pc = current[k];
         const inst = prog[pc];
         if (inst.op === OP.CHAR && inst.code === code) {
@@ -362,9 +362,29 @@ export function compileLinearRegex(pattern, { ignoreCase = true, maxInputBytes =
     }
 
     for (let k = 0; k < current.length; k++) {
-      if (prog[current[k]].op === OP.MATCH) return true;
+      if (prog[current[k]].op === OP.MATCH) return { matched: true, budgetExceeded: false, truncated: false, reason: 'match' };
     }
-    return false;
+    return { matched: false, budgetExceeded: false, truncated: false, reason: 'none' };
+  }
+
+  function testWithStatus(input, { maxSteps = null, deadlineMs = null } = {}) {
+    const str = String(input ?? '');
+    if (str.length <= maxInputBytes) {
+      return runChunk(str, { maxSteps, deadlineMs });
+    }
+    const overlap = Math.min(1024, Math.floor(maxInputBytes / 4));
+    const step = Math.max(1, maxInputBytes - overlap);
+    for (let offset = 0; offset < str.length; offset += step) {
+      const slice = str.slice(offset, offset + maxInputBytes);
+      const res = runChunk(slice, { maxSteps, deadlineMs });
+      if (res.matched || res.budgetExceeded) return res;
+      if (offset + maxInputBytes >= str.length) break;
+    }
+    return { matched: false, budgetExceeded: false, truncated: false, reason: 'none' };
+  }
+
+  function test(input, opts = {}) {
+    return testWithStatus(input, opts).matched;
   }
 
   return Object.freeze({
@@ -372,7 +392,8 @@ export function compileLinearRegex(pattern, { ignoreCase = true, maxInputBytes =
     ignoreCase: ic,
     stateCount: nStates,
     engine: 'pike-nfa-linear',
-    test
+    test,
+    testWithStatus
   });
 }
 

@@ -2,8 +2,8 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 164,
-  "rootDigest": "bbdfa5dbe654d34506e895a6133f3dfd2a16fb3bc45aac5ae02899a0bc1ca6c2",
+  "fileCount": 166,
+  "rootDigest": "c43a4d6de07034159ecbf41acbafac90f9525c80a6bccd5f2881a28fc13fafdf",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -15,7 +15,7 @@
     },
     {
       "path": "api/_lib/ai-guard.js",
-      "sha256": "34d155ce8a19450f9a2a7ec842555b871a23e7860121e182bbf8f3f111179f79"
+      "sha256": "2e6cfc58a2b80bfac623240b57465c873c634e7aaa8a57198283918a826294ec"
     },
     {
       "path": "api/_lib/alerts.js",
@@ -103,7 +103,7 @@
     },
     {
       "path": "api/_lib/drr-scheduler.js",
-      "sha256": "61e3f2c67f818033c3848cb470d435fc01b88c5c5618cbb952b96680fb55f67e"
+      "sha256": "ac7168b63691ad884f61d08bf9f70740700db61a91ba80235019c17a22798daf"
     },
     {
       "path": "api/_lib/edge-clearance.js",
@@ -131,7 +131,7 @@
     },
     {
       "path": "api/_lib/http.js",
-      "sha256": "98baf7d004bd3b28c1ab77c619df9df9e6851b7ce28bb73b93815fc5d0b0b292"
+      "sha256": "71e1e70d06f2ea20fdf834c9090f40d1009cc83c429faf75c87e7061b83cdd9d"
     },
     {
       "path": "api/_lib/idempotency.js",
@@ -151,7 +151,7 @@
     },
     {
       "path": "api/_lib/linear-nfa.js",
-      "sha256": "4e71d2a264e2b87985b20f938e4cc916955230e68bb84c386133de5bb41ad165"
+      "sha256": "81b63c7244c13a4ed07d16d0f2217a7c3ff86f39b199568349f6382b0f5bbb2c"
     },
     {
       "path": "api/_lib/mfa.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "api/_lib/waf-engine.js",
-      "sha256": "e40b425e5bac2885013b16ca80f938bcf1243ee887bd0793ac0a1b404a594db1"
+      "sha256": "e0d2c4ee46be1002ebe1b51176dc40b6a0fd93e0d36049abe37bd7fa86dd67c1"
     },
     {
       "path": "api/_lib/watermark.js",
@@ -291,7 +291,7 @@
     },
     {
       "path": "edge/gateway.mjs",
-      "sha256": "8c8fa3f8a40e38b268449e7ade7750c4e206284faf8aa500f9e692b19e9adcd4"
+      "sha256": "86255f97a68dc0edd026496f02112c874d49f95b8eb0968810331d20bef49477"
     },
     {
       "path": "edge/healthcheck.mjs",
@@ -439,7 +439,7 @@
     },
     {
       "path": "sdk/next.js",
-      "sha256": "68399a7bab233d8aaa84a714ca45bcfe94c8ec252e1c7af96f0142be84e2ea12"
+      "sha256": "5b9d331b0df3fcfb1c82f58d0ac29e1d781b8a43c11227f3d62c6f0d8a431024"
     },
     {
       "path": "sdk/node.js",
@@ -566,6 +566,10 @@
       "sha256": "4a27fa222c2d0028517c3478db8e9f8c6106fb914d55c6aa1bc5ae413bb61600"
     },
     {
+      "path": "test/forensic-audit-v2-fixes.test.js",
+      "sha256": "0d28f505247f51a2ae4d9378a643ca6ec0cd76685631615665e1edfa143c8250"
+    },
+    {
       "path": "test/grounded-hardening.test.js",
       "sha256": "63fcf5994fbc7b72285db77601d03cd795459c1a5f63cccd2dc17ebc8e3a9408"
     },
@@ -596,6 +600,10 @@
     {
       "path": "test/live-arena-five-bugs.test.js",
       "sha256": "723a3aa1873c43ed6fc109afd039e9699987c610f2e3c12c28583f6dd00cf028"
+    },
+    {
+      "path": "test/live-bench-fixes.test.js",
+      "sha256": "21e7daf5e94e538aedde68ba9463f1c91b8e1f900c2f5c6e030f8ec802387411"
     },
     {
       "path": "test/local-rate-limit-isolation.test.js",

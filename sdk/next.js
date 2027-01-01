@@ -296,9 +296,10 @@ export async function protectRequest(request, options = {}) {
   try {
     const parsedCanon = elite.parseOnceCanonicalBody({ rawBody: rawBodyBytes.length ? rawBodyBytes : requestText, body, contentType: request.headers.get('content-type') || '' });
     arixBody = parsedCanon.value;
-  } catch {
-    void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 85, reason: 'CANONICAL_PARSE_FAILED' });
-    return failure(400, 'Canonical request body parity check failed.');
+  } catch (canonErr) {
+    const code = canonErr?.code || 'CANONICAL_PARSE_FAILED';
+    void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 85, reason: code });
+    return failure(400, `Canonical request body parity check failed (${code}).`);
   }
   // P0: Positive API contract enforcement before WAF (Tier 0) + Shadow Schema Learner
   const matchedContract = elite.matchPositiveContract(method, pathname);

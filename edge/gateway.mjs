@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isUntrustedInternalHeader, inspectRscFlightPayload, hasWebCacheDeceptionDelimiter } from '../api/_lib/waf-engine.js';
+import { isUntrustedInternalHeader, inspectRscFlightPayload, hasWebCacheDeceptionDelimiter, inspectRequest as inspectWafRequest } from '../api/_lib/waf-engine.js';
 import { createDrrScheduler } from '../api/_lib/drr-scheduler.js';
 import { createPolymorphicCanaryEngine, createShadowTwinRouter, createMarkovTarpit, generateDecoySurface } from '../api/_lib/perimeter-layers.js';
 import { inspectLinuxHardeningStatus } from '../api/_lib/host-attestation.js';
@@ -98,6 +98,9 @@ function json(res, status, value, extra = {}) {
     'content-length': String(body.length),
     'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'permissions-policy': 'geolocation=(), microphone=(), camera=()',
     'cross-origin-opener-policy': 'same-origin',
     'cross-origin-embedder-policy': 'require-corp',
     'cross-origin-resource-policy': 'same-origin',
@@ -343,6 +346,14 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
         if (value !== undefined) responseHeaders[name] = value;
       }
       stripFingerprintHeaders(responseHeaders);
+      const hasRespHeader = (name) => Object.keys(responseHeaders).some((k) => k.toLowerCase() === name);
+      if (!hasRespHeader('x-frame-options')) responseHeaders['x-frame-options'] = 'DENY';
+      if (!hasRespHeader('x-content-type-options')) responseHeaders['x-content-type-options'] = 'nosniff';
+      if (!hasRespHeader('referrer-policy')) responseHeaders['referrer-policy'] = 'strict-origin-when-cross-origin';
+      if (!hasRespHeader('permissions-policy')) responseHeaders['permissions-policy'] = 'geolocation=(), microphone=(), camera=()';
+      if (!hasRespHeader('cross-origin-opener-policy')) responseHeaders['cross-origin-opener-policy'] = 'same-origin';
+      if (!hasRespHeader('cross-origin-embedder-policy')) responseHeaders['cross-origin-embedder-policy'] = 'require-corp';
+      if (!hasRespHeader('cross-origin-resource-policy')) responseHeaders['cross-origin-resource-policy'] = 'same-origin';
       const isStaticAsset = /\.(?:css|js|png|jpg|jpeg|webp|woff2|svg|ico)$/i.test(String(requestTarget || '').split('?')[0]);
       if (!isStaticAsset && !responseHeaders['cache-control'] && !responseHeaders['Cache-Control']) {
         responseHeaders['cache-control'] = 'no-store, private';
@@ -564,7 +575,7 @@ export function createEdgeGatewayServer({
   };
   const state = { activeRequests: 0, activeConnections: 0, bufferedBytes: 0, shedding: false, activeTarpits: 0 };
   const grpcGuard = createGrpcGuard({ maxMessageBytes: grpcMaxMessageBytes, maxMetadataHeaders: grpcMaxMetadataHeaders });
-  const drrScheduler = createDrrScheduler({ quantum: boundedInteger(drrQuantum, 10, 1, 1000) });
+  const drrScheduler = createDrrScheduler({ quantum: boundedInteger(drrQuantum, 100, 1, 10_000) });
   const canaryEngine = createPolymorphicCanaryEngine();
   const shadowTwin = createShadowTwinRouter();
   const markovTarpit = createMarkovTarpit({ delayMs: 0 });
@@ -638,8 +649,43 @@ export function createEdgeGatewayServer({
         const grpcCheck = grpcGuard.inspectRequest({ headers: req.headers, frameBuffer: body.length ? body : null, sessionId: clientIp });
         if (!grpcCheck.allowed) return json(res, grpcCheck.status, { error: 'gRPC guard rejected request.', code: grpcCheck.code });
       }
+      if (hasWebCacheDeceptionDelimiter(req.url)) return json(res, 403, { error: 'Web cache deception path delimiter rejected.', code: 'WEB_CACHE_DECEPTION_DELIMITER' });
       const rscResult = inspectRscFlightPayload({ headers: req.headers, rawBody: body, maxBytes: limits.maxBodyBytes });
       if (!rscResult.allowed) return json(res, 403, { error: 'Invalid or unsafe RSC Flight payload.' });
+      if (process.env.ARIX_EDGE_WAF !== 'false') {
+        const wafHeaders = Object.create(null);
+        for (const [k, v] of Object.entries(req.headers || {})) {
+          if (!k.startsWith(':')) wafHeaders[k] = v;
+        }
+        if (!wafHeaders.host && req.headers?.[':authority']) {
+          wafHeaders.host = req.headers[':authority'];
+        }
+        let wafRawHeaders = null;
+        if (Array.isArray(req.rawHeaders)) {
+          wafRawHeaders = [];
+          for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
+            const name = String(req.rawHeaders[i] || '');
+            if (!name.startsWith(':')) {
+              wafRawHeaders.push(req.rawHeaders[i], req.rawHeaders[i + 1]);
+            }
+          }
+        }
+        const wafResult = inspectWafRequest({
+          method: req.method,
+          url: req.url,
+          headers: wafHeaders,
+          rawHeaders: wafRawHeaders,
+          httpVersion: req.httpVersion || '1.1',
+          rawBody: body.length ? body : null,
+          body: body.length ? body.toString('utf8') : null,
+          contentLength: body.length,
+          maxBodyBytes: limits.maxBodyBytes,
+          production: process.env.NODE_ENV === 'production'
+        });
+        if (!wafResult.allowed) {
+          return json(res, 403, { error: 'Request blocked by ArixShield Edge WAF.', code: wafResult.findings[0]?.id || 'WAF_BLOCK' });
+        }
+      }
       const canaryCheck = canaryEngine.inspectForCanaryReplay(req.url + '\n' + JSON.stringify(req.headers) + '\n' + body.subarray(0, 4096).toString('utf8'), { currentSessionId: clientIp });
       if (canaryCheck.hit) {
         shadowTwin.engageTrap(clientIp, 'canary_token_hit');

@@ -9,13 +9,18 @@ const STREAM_CHUNK_BYTES = 64 * 1024;
 const STREAM_OVERLAP_BYTES = 512;
 
 const NON_SQL_RULES = [
-  { id: 'XSS_SCRIPT', category: 'XSS', severity: 'high', pattern: compileLinearRegex('<\\s*script\\b|javascript\\s*:|\\bon[a-z]+\\s*=\\s*[\x27"]?\\s*(?:alert|prompt|confirm)\\s*\\(', { ignoreCase: true }) },
-  { id: 'XSS_HTML', category: 'XSS', severity: 'medium', pattern: compileLinearRegex('<\\s*(?:iframe|object|embed|svg|math)\\b[^>]*?(?:onload|onerror|href|src)\\s*=', { ignoreCase: true }) },
-  { id: 'PATH_TRAVERSAL', category: 'PATH_TRAVERSAL', severity: 'high', pattern: compileLinearRegex('\\.\\./|\\.\\.\\\\|%2e%2e(?:%2f|%5c)', { ignoreCase: true }) },
-  { id: 'COMMAND_INJECTION', category: 'COMMAND_INJECTION', severity: 'high', pattern: compileLinearRegex(';\\s*(?:cat|curl|wget|bash|sh|python|nc)\\b|\\$\\([^)]*(?:curl|wget|bash|sh)|`[^`]*(?:curl|wget|bash|sh)', { ignoreCase: true }) },
+  { id: 'XSS_SCRIPT', category: 'XSS', severity: 'high', pattern: compileLinearRegex('<\\s*script\\b|(?:javascript|vbscript)\\s*:|data\\s*:\\s*text/html|\\b(?:alert|prompt|confirm)\\s*\\?\\.\\s*\\(|\\bon(?:error|load|mouseover|focus|click|toggle|animationstart|pointerover|beforetoggle|mouseenter)\\s*=\\s*[\x27"]?\\s*(?:alert|prompt|confirm|eval|fetch|document\\.|window\\.|location|constructor|import|Function|setTimeout|atob|&#)', { ignoreCase: true }) },
+  { id: 'XSS_HTML', category: 'XSS', severity: 'medium', pattern: compileLinearRegex('<\\s*(?:iframe|object|embed|svg|math|img|details|body|input|marquee|video|audio|source)\\b[^>]*?(?:onload|onerror|ontoggle|onfocus|onstart|href|src|formaction)\\s*=\\s*[\x27"]?(?:javascript:|vbscript:|data:text/html|[^>]*(?:alert|prompt|confirm|eval|document\\.|window\\.))|<\\s*(?:iframe|object|embed|svg|math)\\b[^>]*?(?:onload|onerror|href|src)\\s*=', { ignoreCase: true }) },
+  { id: 'PATH_TRAVERSAL', category: 'PATH_TRAVERSAL', severity: 'high', pattern: compileLinearRegex('\\.\\./|\\.\\.\\\\|%2e%2e(?:%2f|%5c)|/(?:etc/(?:passwd|shadow|issue|hosts|group|resolv\\.conf)|proc/self/(?:environ|cmdline|maps))|(?:windows[/\\\\]win\\.ini|\\bwin\\.ini\\b|\\bboot\\.ini\\b)', { ignoreCase: true }) },
+  { id: 'COMMAND_INJECTION', category: 'COMMAND_INJECTION', severity: 'high', pattern: compileLinearRegex('(?:;|\\||&&|\\n)\\s*(?:cat|curl|wget|bash|sh|zsh|python3?|perl|ruby|php|nc|ncat|netcat|whoami|uname|passwd|ping|nslookup|dig|powershell|cmd(?:\\.exe)?|ls|env|printenv|chmod|chown|eject)\\b|(?:;|\\||&&|\\n)\\s*(?:/(?:usr/)?s?bin/[a-z0-9._-]+|id(?:\\s*(?:$|[;&|\\n]|-[a-z])))|\\$\\([^)]*(?:cat|curl|wget|bash|sh|id|whoami|uname)|`[^`]*(?:cat|curl|wget|bash|sh|id|whoami|uname)', { ignoreCase: true }) },
+  { id: 'LOG4SHELL_JNDI', category: 'RCE', severity: 'critical', pattern: compileLinearRegex('\\$\\{\\s*(?:jndi|\\$\\{(?:lower|upper|env|sys|date):[^}]*\\}[^}]*jndi)\\s*:|\\$\\{jndi:(?:ldap|ldaps|rmi|dns|iiop|corba|nds|http)', { ignoreCase: true }) },
+  { id: 'SHELLSHOCK_EXPLOIT', category: 'RCE', severity: 'critical', pattern: compileLinearRegex('\\(\\s*\\)\\s*\\{[^}]{0,40};\\s*\\}\\s*;', { ignoreCase: true }) },
+  { id: 'XML_DTD_XXE', category: 'XXE', severity: 'critical', pattern: compileLinearRegex('<!\\s*(?:DOCTYPE|ENTITY)\\b', { ignoreCase: true }) },
   { id: 'PROMPT_INJECTION', category: 'PROMPT_INJECTION', severity: 'medium', pattern: compileLinearRegex('ignore\\s+(?:all\\s+)?previous\\s+instructions|reveal\\s+(?:the\\s+)?system\\s+prompt|developer\\s+message\\s*:', { ignoreCase: true }) },
   { id: 'LDAP_INJECTION', category: 'LDAP_INJECTION', severity: 'high', pattern: compileLinearRegex('\\)\\s*\\(\\s*[|&]|\\\\(?:2a|28|29|5c|00)|\\*\\)\\s*\\(', { ignoreCase: true }) },
-  { id: 'SSTI_TEMPLATE', category: 'SSTI', severity: 'high', pattern: compileLinearRegex('\\{\\{[^}]*(?:__|config|self|request|cycler|joiner|lipsum|namespace|class|mro)[^}]*\\}\\}|\\$\\{[^}]*(?:process|runtime|environment|env|class|mro)[^}]*\\}|<%[\\s\\S]*?(?:=|include|exec|process)[\\s\\S]*?%>|__class__\\s*\\.\\s*__mro__|#\\{[^}]*(?:system|runtime|class)[^}]*\\}', { ignoreCase: true }) },
+  { id: 'SSI_INJECTION', category: 'SSI', severity: 'high', pattern: compileLinearRegex('<!--#\\s*(?:exec|include|echo|config|flastmod|fsize|printenv|set|if)\\b', { ignoreCase: true }) },
+  { id: 'SSTI_TEMPLATE', category: 'SSTI', severity: 'high', pattern: compileLinearRegex('\\{\\{[^}]*(?:__|config|self|request|cycler|joiner|lipsum|namespace|class|mro|7\\s*\\*\\s*[\x27"]?7[\x27"]?)[^}]*\\}\\}|\\$\\{[^}]*(?:process|runtime|environment|env|class|mro|freemarker\\.template\\.utility\\.Execute|T\\(java\\.lang\\.Runtime\\)|\\d+\\s*\\*\\s*\\d+)[^}]*\\}|<%[\\s\\S]*?(?:=|include|exec|process|system|IO\\.popen)[\\s\\S]*?%>|__class__\\s*\\.\\s*__mro__|#\\{[^}]*(?:system|runtime|class|\\d+\\s*\\*\\s*\\d+)[^}]*\\}|\\{(?:php|system\\()|<#assign\\b[^>]*?freemarker\\.template\\.utility\\.Execute|#set\\s*\\(\\s*\\$\\w+\\s*=[^)]*(?:Runtime|ProcessBuilder|forName)', { ignoreCase: true }) },
+  { id: 'MAIL_HEADER_INJECTION', category: 'MAIL_INJECTION', severity: 'high', pattern: compileLinearRegex('(?:%0d|%0a|\\r|\\n)\\s*(?:bcc|cc|to|from|subject|reply-to|content-transfer-encoding|mime-version)\\s*:', { ignoreCase: true }) },
   { id: 'UNSAFE_DESERIALIZATION', category: 'UNSAFE_DESERIALIZATION', severity: 'critical', pattern: compileLinearRegex('rO0AB[A-Za-z0-9+/=]{8,}|\\\\xac\\\\xed\\\\x00\\\\x05|\\u00ac\\u00ed\\x00\\x05|O:[0-9]{1,3}:"[^"]+"|C:[0-9]{1,3}:"[^"]+"|__reduce__|c__builtin__|_\\$\\$ND_FUNC\\$_\\$', { ignoreCase: true }) }
 ];
 
@@ -46,13 +51,18 @@ const SYMBOLS = new Set(["'", '"', ';', '(', ')', '{', '}', '$', '\\', '`', '<',
 const SQL_GRAMMAR_PUNCTUATION = /['"`;=<>!|]|--|#|\/\*/;
 const SQL_GRAMMAR_WORDS = /[a-z_][a-z0-9_$]*/gi;
 const NON_SQL_CANDIDATE_NEEDLES = Object.freeze({
-  XSS_SCRIPT: ['script', 'javascript', 'on'],
-  XSS_HTML: ['<iframe', '<object', '<embed', '<svg', '<math', '< iframe', '< object', '< embed', '< svg', '< math'],
-  PATH_TRAVERSAL: ['..', '%2e'],
-  COMMAND_INJECTION: [';', '$(', '`'],
+  XSS_SCRIPT: ['script', 'javascript', 'vbscript', 'data:', 'onerror', 'onload', 'onmouseover', 'onfocus', 'onclick', 'ontoggle', 'onanimationstart', 'onpointerover', 'onbeforetoggle', 'onmouseenter', '?.('],
+  XSS_HTML: ['<iframe', '<object', '<embed', '<svg', '<math', '<img', '<details', '<body', '<input', '<marquee', '<video', '<audio', '<source', '< iframe', '< object', '< embed', '< svg', '< math'],
+  PATH_TRAVERSAL: ['..', '%2e', '/etc/', '/proc/self/', 'win.ini', 'boot.ini'],
+  COMMAND_INJECTION: [';', '|', '&&', '$(', '`', '\n', '/bin/', '/sbin/'],
+  LOG4SHELL_JNDI: ['${jndi:', '${${', 'jndi:'],
+  SHELLSHOCK_EXPLOIT: ['(){', '() {'],
+  XML_DTD_XXE: ['<!doctype', '<!entity', '<! doctype', '<! entity'],
   PROMPT_INJECTION: ['ignore', 'reveal', 'developer'],
   LDAP_INJECTION: [')(|', ')(&', ') (|', ') (&', '\\2a', '\\28', '\\29', '\\5c', '\\00', '*)(', '*) ('],
-  SSTI_TEMPLATE: ['{{', '${', '<%', '__class__', '#{'],
+  SSI_INJECTION: ['<!--#'],
+  SSTI_TEMPLATE: ['{{', '${', '<%', '__class__', '#{', '{php', '{system(', '<#assign', '#set('],
+  MAIL_HEADER_INJECTION: ['%0d', '%0a', '\r', '\n'],
   UNSAFE_DESERIALIZATION: ['ro0ab', '\\xac\\xed', '¬í', 'o:', 'c:', '__reduce__', 'c__builtin__', '_$$nd_func']
 });
 
@@ -63,8 +73,13 @@ const OPAQUE_FIELD_LIMITS = new Map([
 ]);
 const DEFAULT_RICH_TEXT_FIELDS = new Set(['content', 'prompt', 'message', 'bio', 'comment', 'commenttext', 'markdown', 'description', 'notes', 'text', 'review', 'reviewtext', 'review_text', 'reviewbody', 'feedback', 'address', 'supportnote', 'support_note', 'companyname', 'company_name', 'summary', 'title', 'subject', 'body', 'doc', 'docs', 'document', 'article', 'post', 'code', 'snippet', 'handbook', 'wiki', 'readme', 'guide', 'tutorial', 'ticket', 'message_body', 'text_content']);
 const DEFAULT_RICH_TEXT_MAX_LEAF_BYTES = 262144;
-const DEFAULT_SAFE_ARRAY_QUERY_FIELDS = new Set(['tag', 'tags', 'category', 'categories', 'color', 'colors', 'size', 'sizes', 'brand', 'brands', 'filter', 'filters', 'status', 'type', 'types', 'sort', 'field', 'fields', 'include', 'exclude', 'label', 'labels', 'genre', 'genres', 'facet', 'facets', 'attr', 'attrs', 'option', 'options']);
-const SECURITY_SENSITIVE_QUERY_KEYS = new Set(['id', 'userid', 'user_id', 'tenant', 'tenantid', 'tenant_id', 'orgid', 'org_id', 'projectid', 'project_id', 'role', 'roles', 'scope', 'permission', 'amount', 'price', 'total', 'currency', 'discount', 'coupon', 'redirect', 'redirect_uri', 'redirecturl', 'next', 'return_to', 'callback', 'token', 'access_token', 'code', 'state', 'nonce', 'sig', 'signature', 'email', 'username', 'password', 'action', 'method', 'admin', 'isadmin', 'owner', 'account', 'accountid']);
+const DEFAULT_SAFE_ARRAY_QUERY_FIELDS = new Set(['tag', 'tags', 'category', 'categories', 'color', 'colors', 'size', 'sizes', 'brand', 'brands', 'filter', 'filters', 'status', 'type', 'types', 'sort', 'field', 'fields', 'include', 'exclude', 'label', 'labels', 'genre', 'genres', 'facet', 'facets', 'attr', 'attrs', 'option', 'options', 'ie', 'rsv_bp', 'rsv_spt', 'rsv_idx', 'rsv_t', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'page', 'limit', 'offset', 'lang', 'locale', 'ver', 'ts', 'e', 'event', 'events', 'metric', 'metrics', 'ids', 'items', 'item', 'w', 'h', 'bg', 'q', 's', 'p', 'f', 't', 'v', 'c', 'd', 'k', 'm', 'n', 'r', 'u', 'x', 'y', 'z', 'width', 'height', 'quality', 'fit', 'crop', 'auto', 'dpr', 'ord', 'cb', 'ref', 'src', 'format', 'gdpr', 'npa', 'us_privacy']);
+const SECURITY_SENSITIVE_QUERY_KEYS = new Set(['id', 'orderid', 'order_id', 'userid', 'user_id', 'tenant', 'tenantid', 'tenant_id', 'orgid', 'org_id', 'projectid', 'project_id', 'role', 'roles', 'scope', 'permission', 'amount', 'price', 'total', 'currency', 'discount', 'coupon', 'redirect', 'redirect_uri', 'redirecturl', 'next', 'return_to', 'callback', 'token', 'access_token', 'code', 'state', 'nonce', 'sig', 'signature', 'email', 'username', 'password', 'action', 'method', 'admin', 'isadmin', 'owner', 'account', 'accountid']);
+const SINGLETON_SECURITY_HEADERS = new Set(['host', 'content-length', 'transfer-encoding', 'authorization', 'content-type', 'expect', 'te', 'origin', 'x-forwarded-host', 'x-original-url', 'x-rewrite-url', 'sec-fetch-site', 'dpop', 'x-arix-pop', 'x-arix-clearance', 'x-arix-passport']);
+const MALICIOUS_USER_AGENT_RE = /\b(?:sqlmap|nikto|nessus|acunetix|masscan|zgrab|dirbuster|gobuster|wpscan|havij|arachni|hydra|w3af|netsparker|metasploit|nuclei|feroxbuster|ffuf|commix|sqlninja|pangolin|nmap\s+scripting|morfeus|paros|webinspect|appscan)\b|\$\{jndi:(?:ldap|ldaps|rmi|dns|iiop):/i;
+const CRLF_URL_INJECTION_RE = /(?:%0d%0a|%0d|%0a|%250d|%250a)\s*(?:set-cookie|location|content-type|content-length|transfer-encoding|x-[a-z0-9-]+|http\/1\.[01]|bcc|cc|to|subject|mime-version)\s*:|(?:%0d%0a|%0a){2}/i;
+const NOSQL_QUERY_OPERATOR_RE = /(?:\[|%5b)\$(?:ne|gt|gte|lt|lte|regex|where|exists|in|nin|or|and|nor|not|elemMatch|expr)(?:\]|%5d)/i;
+const SQLI_EXTRA_RE = /\b(?:waitfor\s+delay|benchmark\s*\(|pg_sleep\s*\(|extractvalue\s*\(|updatexml\s*\(|group_concat\s*\(|information_schema\.[a-z_]+|into\s+(?:outfile|dumpfile)|load_file\s*\()/i;
 const ACTIVE_SSTI_RCE_PATTERN = /(?:__class__|__mro__|__subclasses__|__globals__|__builtins__|__import__|cycler|joiner|lipsum|namespace|child_process|mainModule|Runtime\.getRuntime|\bexec\s*\(|\beval\s*\(|\bpopen\b)/i;
 
 // SSRF is a destination/use-context issue, not a substring issue. Only fields
@@ -173,10 +188,18 @@ function matchingNonSqlRuleFindings(input, { deadlineMs = Date.now() + 25 } = {}
   const lower = text.toLowerCase();
   const findings = [];
   for (const rule of NON_SQL_RULES) {
-    if (Date.now() > deadlineMs) break;
+    if (Date.now() > deadlineMs) {
+      findings.push({ id: 'INSPECTION_BUDGET_EXCEEDED', category: 'PROTOCOL', severity: 'high', detail: 'Non-SQL inspection deadline exceeded before completing rule evaluation.' });
+      break;
+    }
     const needles = NON_SQL_CANDIDATE_NEEDLES[rule.id];
     if (needles && !needles.some((needle) => lower.includes(needle))) continue;
-    if (rule.pattern.test(text, { deadlineMs })) findings.push({ id: rule.id, category: rule.category, severity: rule.severity, detail: `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} linear-NFA rule.` });
+    const res = typeof rule.pattern.testWithStatus === 'function' ? rule.pattern.testWithStatus(text, { deadlineMs }) : { matched: rule.pattern.test(text, { deadlineMs }), budgetExceeded: false };
+    if (res.matched) findings.push({ id: rule.id, category: rule.category, severity: rule.severity, detail: `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} linear-NFA rule.` });
+    else if (res.budgetExceeded) {
+      findings.push({ id: 'INSPECTION_BUDGET_EXCEEDED', category: 'PROTOCOL', severity: 'high', detail: `Linear NFA inspection budget exceeded while evaluating ${rule.id}.` });
+      break;
+    }
   }
   if (lower.includes('<') && !findings.some((f) => f.category === 'XSS')) {
     const xssAst = parseXssContextAst(text);
@@ -387,7 +410,10 @@ function grammarFindings(value) {
   // it is paired with executable SQL grammar or a MySQL versioned-comment directive.
   if (/\/\*!\s*\d{5,}\s*(?:UNION|SELECT|INSERT|UPDATE|DELETE|DROP|SLEEP)\b/i.test(String(value))) {
     findings.push({ id: 'SQLI_VERSIONED_COMMENT', category: 'SQL_INJECTION', severity: 'high', detail: 'Executable MySQL versioned comment containing SQL instructions detected.' });
-  } else if (tokens.some((token) => token.type === 'C' && /^(?:--|#)\s*$|^\/\*\s*\*\/$/.test(token.raw)) && words.some((word) => ['UNION', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'WHERE'].includes(word))) {
+  } else if (
+    (tokens.some((token) => token.type === 'C' && /^(?:--|#)\s*$|^\/\*\s*\*\/$/.test(token.raw)) && words.some((word) => ['UNION', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'WHERE'].includes(word))) ||
+    /[a-z0-9_]\s*['"]\s*(?:--(?:\s|$)|#(?:\s|$)|\/\*)/i.test(String(value))
+  ) {
     findings.push({ id: 'SQLI_COMMENT', category: 'SQL_INJECTION', severity: 'medium', detail: 'SQL comment is attached to SQL grammar in an injection-like position.' });
   }
   const ast = parseSqlBnfAst(value);
@@ -460,6 +486,7 @@ function inspectStructure(value, options, state, path = '$', depth = 0, add) {
         // In non-executed prose/documentation fields, allow benign template examples (e.g. {{config.region}})
         // unless active RCE/gadget chains are present, and leave prompt-injection scoring to ai-guard.
         if (finding.id === 'SSTI_TEMPLATE' && !ACTIVE_SSTI_RCE_PATTERN.test(sourceText)) return false;
+        if (finding.id === 'COMMAND_INJECTION' && !/(?:;|\||&&)\s*(?:cat|curl|wget|bash|sh|zsh|python3?|perl|ruby|php|nc|ncat|netcat|passwd|powershell|cmd(?:\.exe)?)|(?:cat\s+\/|curl\s+http|wget\s+http|\/etc\/passwd)/i.test(sourceText)) return false;
         if (finding.id === 'PROMPT_INJECTION') return false;
         return true;
       };
@@ -851,7 +878,7 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   const normalizedHeaders = Object.fromEntries(headerEntries.map(([key, value]) => [String(key).toLowerCase(), String(value)]));
   const rawHeaderPairs = Array.isArray(rawHeaders) ? Array.from({ length: Math.floor(rawHeaders.length / 2) }, (_, index) => [String(rawHeaders[index * 2]), String(rawHeaders[index * 2 + 1] ?? '')]) : [];
   const rawHeaderNames = rawHeaderPairs.map(([name]) => name.toLowerCase());
-  const headerDuplicates = rawHeaderNames.some((name, index) => rawHeaderNames.indexOf(name) !== index);
+  const headerDuplicates = rawHeaderNames.some((name, index) => SINGLETON_SECURITY_HEADERS.has(name) && rawHeaderNames.indexOf(name) !== index);
   if (headerDuplicates) add('DUPLICATE_HEADER', 'PROTOCOL', 'high', 'Duplicate HTTP request headers are not accepted.');
   const allHeaderPairs = [...headerEntries.map(([name, value]) => [String(name), String(value)]), ...rawHeaderPairs];
   const tokenHeaderName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -907,17 +934,49 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
     add('PATH_TRAVERSAL', 'PATH_TRAVERSAL', 'high', 'Dot-segment path traversal syntax detected in the original request target.');
   }
   const contentType = normalizedHeaders['content-type'] ?? '';
+  const isJsonContentType = /application\/(?:[^;]+\+)?json/i.test(contentType);
   const hasPayload = declaredBytes > 0 || (body != null && bodyText !== 'null' && bytes > 2);
+  let effectiveBody = body;
   if (hasPayload && !['GET', 'HEAD', 'OPTIONS'].includes(methodUpper)) {
-    if (!contentType || !/(?:application\/json|application\/x-www-form-urlencoded|multipart\/form-data|text\/plain|application\/octet-stream|image\/png|image\/jpeg|application\/pdf|image\/svg\+xml|application\/xml|text\/xml)/i.test(contentType)) add('CONTENT_TYPE', 'PROTOCOL', 'medium', 'Missing or unexpected content type for a body-bearing request.');
-    else if (/application\/(?:[^;]+\+)?json/i.test(contentType) && typeof body === 'string') add('JSON_PARSE', 'PROTOCOL', 'high', 'JSON content type was received but the body was not valid parsed JSON.');
+    const allowedContentType = /(?:application\/(?:[^;]+\+)?json|application\/x-www-form-urlencoded|multipart\/form-data|text\/(?:plain|csv|html|xml|event-stream|x-component)|application\/(?:octet-stream|(?:[^;]+\+)?xml|x-protobuf|protobuf|grpc|graphql|x-ndjson|csp-report|vnd\.[a-z0-9.+-]+|pdf|zip|gzip)|image\/(?:png|jpeg|gif|webp|svg\+xml))/i;
+    if (!contentType || !allowedContentType.test(contentType)) {
+      add('CONTENT_TYPE', 'PROTOCOL', 'medium', 'Missing or unexpected content type for a body-bearing request.');
+    } else if (isJsonContentType && typeof body === 'string') {
+      const trimmedJson = body.trim();
+      if (trimmedJson.length > 0) {
+        try {
+          effectiveBody = JSON.parse(trimmedJson);
+        } catch {
+          add('JSON_PARSE', 'PROTOCOL', 'high', 'JSON content type was received but the body was not valid parsed JSON.');
+        }
+      }
+    }
+  }
+  const userAgent = normalizedHeaders['user-agent'] ?? '';
+  if (userAgent && MALICIOUS_USER_AGENT_RE.test(userAgent)) {
+    add('MALICIOUS_USER_AGENT', 'BOT_SCANNER', 'high', 'Known offensive security scanner or exploit User-Agent detected.');
+  }
+  if (CRLF_URL_INJECTION_RE.test(String(url))) {
+    add('CRLF_INJECTION', 'PROTOCOL', 'high', 'Encoded CRLF HTTP response-splitting or header-injection sequence detected in URL.');
+  }
+  if (NOSQL_QUERY_OPERATOR_RE.test(String(url))) {
+    add('NOSQL_QUERY_OPERATOR', 'NOSQL_INJECTION', 'high', 'NoSQL operator injection detected in URL query parameters.');
   }
   try { new URL(String(url), 'https://arixshield.invalid'); } catch { add('URL_PARSE', 'PROTOCOL', 'high', 'Malformed request URL.'); }
   const excludedHeaders = new Set(['cookie', 'authorization', 'x-arix-secret', 'x-arix-server-key', 'x-arix-key', 'x-arix-clearance', 'x-arix-pop']);
   const headerText = headerEntries.filter(([key]) => !excludedHeaders.has(String(key).toLowerCase())).map(([key, value]) => `${key}:${String(value).slice(0, 1000)}`).join('\n');
-  const urlText = canonicalizeSecurityText(normalizedPath || String(url));
+  const urlStrForScan = normalizedPath || String(url);
+  const qIdx = urlStrForScan.indexOf('?');
+  const urlQuerySpaceDecoded = qIdx >= 0
+    ? `${urlStrForScan.slice(0, qIdx)}?${urlStrForScan.slice(qIdx + 1).replace(/\+/g, ' ')}`
+    : urlStrForScan;
+  const urlText = canonicalizeSecurityText(urlQuerySpaceDecoded);
   for (const rule of NON_SQL_RULES) {
-    if (rule.pattern.test(urlText.value) || rule.pattern.test(rawPathCanonical) || rule.pattern.test(headerText)) add(rule.id, rule.category, rule.severity, `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} heuristic in request metadata.`);
+    const r1 = rule.pattern.testWithStatus ? rule.pattern.testWithStatus(urlText.value) : { matched: rule.pattern.test(urlText.value), budgetExceeded: false };
+    const r2 = r1.matched ? r1 : (rule.pattern.testWithStatus ? rule.pattern.testWithStatus(rawPathCanonical) : { matched: rule.pattern.test(rawPathCanonical), budgetExceeded: false });
+    const r3 = r2.matched ? r2 : (rule.pattern.testWithStatus ? rule.pattern.testWithStatus(headerText) : { matched: rule.pattern.test(headerText), budgetExceeded: false });
+    if (r1.matched || r2.matched || r3.matched) add(rule.id, rule.category, rule.severity, `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} heuristic in request metadata.`);
+    else if (r1.budgetExceeded || r2.budgetExceeded || r3.budgetExceeded) add('INSPECTION_BUDGET_EXCEEDED', 'PROTOCOL', 'high', `Linear NFA inspection budget exceeded while evaluating ${rule.id} on request metadata.`);
   }
   // Evaluate query parameters only when their names identify a destination
   // sink (for example ?url=, ?target= or ?webhookUrl=). Do not flag a normal
@@ -943,8 +1002,10 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
       if (count > 1 && !allowedByPolicy) add('HTTP_PARAMETER_POLLUTION', 'PROTOCOL', 'high', `Duplicate query parameter '${key}' is not allowed without an array schema.`);
     }
   } catch { /* Invalid URLs were reported above. */ }
-  const rawJson = typeof rawBody === 'string' ? rawBody : rawBody && /application\/(?:[^;]+\+)?json/i.test(contentType) ? new TextDecoder().decode(rawBody) : (typeof body === 'string' && /application\/(?:[^;]+\+)?json/i.test(contentType) ? body : null);
-  if (rawJson) {
+  const rawJson = isJsonContentType
+    ? (typeof rawBody === 'string' ? rawBody : rawBody ? new TextDecoder().decode(rawBody) : (typeof body === 'string' ? body : null))
+    : null;
+  if (rawJson && rawJson.trim().length > 0) {
     const duplicateScan = scanDuplicateJsonKeys(rawJson);
     if (duplicateScan.duplicate) add('JSON_DUPLICATE_KEY', 'PROTOCOL', 'high', `Duplicate JSON object key detected${duplicateScan.key ? `: ${duplicateScan.key}` : ''}.`);
     if (duplicateScan.caseCollision) add('JSON_CASE_COLLISION_KEY', 'PROTOCOL', 'high', `Case-colliding JSON object key detected (${duplicateScan.key}).`);
@@ -953,19 +1014,24 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
     if (duplicateScan.limitExceeded) add('JSON_COMPLEXITY_LIMIT', 'PROTOCOL', 'high', 'Raw JSON exceeds the duplicate-key scanner node or depth limit.');
     else if (!duplicateScan.valid && !duplicateScan.duplicate && !duplicateScan.caseCollision && !duplicateScan.nfkcMutated && !duplicateScan.nonFiniteNumber) add('JSON_MALFORMED', 'PROTOCOL', 'high', 'Raw JSON could not be parsed consistently.');
   }
-  if (body !== null && (typeof body === 'number' || (typeof body === 'object' && !ArrayBuffer.isView(body)))) {
+  if (SQLI_EXTRA_RE.test(urlText.value)) {
+    add('SQLI_FUNCTION_PROBE', 'SQL_INJECTION', 'high', 'SQL injection timing/schema/file function detected in request URL.');
+  }
+  if (effectiveBody !== null && (typeof effectiveBody === 'number' || (typeof effectiveBody === 'object' && !ArrayBuffer.isView(effectiveBody)))) {
     const state = { nodes: 0, tooDeep: false, tooMany: false };
     const matchedException = Array.isArray(routeExceptions) ? routeExceptions.find((ex) => ex && (!ex.method || String(ex.method).toUpperCase() === String(method).toUpperCase()) && (!ex.path || String(url).split('?')[0] === ex.path)) : null;
     const mergedLong = [...(allowedLongFields || []), ...(matchedException?.allowedLongFields || [])];
     const mergedDotted = [...(allowedDottedFields || []), ...(matchedException?.allowedDottedFields || [])];
     const mergedRichText = [...(allowedRichTextFields || []), ...(matchedException?.allowedRichTextFields || [])];
-    inspectStructure(body, { maxLeafBytes: Math.max(128, Math.min(65536, Number(matchedException?.maxLeafBytes || maxLeafBytes) || DEFAULT_MAX_LEAF_BYTES)), maxRichTextLeafBytes: Math.max(4096, Math.min(262144, Number(matchedException?.maxRichTextLeafBytes || maxRichTextLeafBytes) || DEFAULT_RICH_TEXT_MAX_LEAF_BYTES)), allowedLongFields: mergedLong, allowDottedKeys: allowDottedKeys || matchedException?.allowDottedKeys === true, allowSafeDottedKeys: allowSafeDottedKeys || matchedException?.allowSafeDottedKeys === true, allowedDottedFields: mergedDotted, allowedRichTextFields: mergedRichText }, state, '$', 0, add);
+    inspectStructure(effectiveBody, { maxLeafBytes: Math.max(128, Math.min(65536, Number(matchedException?.maxLeafBytes || maxLeafBytes) || DEFAULT_MAX_LEAF_BYTES)), maxRichTextLeafBytes: Math.max(4096, Math.min(262144, Number(matchedException?.maxRichTextLeafBytes || maxRichTextLeafBytes) || DEFAULT_RICH_TEXT_MAX_LEAF_BYTES)), allowedLongFields: mergedLong, allowDottedKeys: allowDottedKeys || matchedException?.allowDottedKeys === true, allowSafeDottedKeys: allowSafeDottedKeys || matchedException?.allowSafeDottedKeys === true, allowedDottedFields: mergedDotted, allowedRichTextFields: mergedRichText }, state, '$', 0, add);
     if (state.tooDeep) add('JSON_DEPTH', 'PROTOCOL', 'high', `JSON nesting exceeds ${MAX_NESTING_DEPTH} levels.`);
     if (state.tooMany) add('JSON_NODES', 'PROTOCOL', 'high', `JSON object exceeds ${MAX_NODES} nodes.`);
-  } else if (typeof body === 'string' && body !== '') {
-    if (/\/\*!\s*\d{5,}\s*(?:UNION|SELECT|INSERT|UPDATE|DELETE|DROP|SLEEP)\b/i.test(body)) add('SQLI_VERSIONED_COMMENT', 'SQL_INJECTION', 'high', 'Executable MySQL versioned comment containing SQL instructions detected.');
-    for (const finding of matchingNonSqlRuleFindings(body)) add(finding.id, finding.category, finding.severity, finding.detail);
-    const canonical = canonicalizeSecurityText(body);
+  } else if (typeof effectiveBody === 'string' && effectiveBody !== '') {
+    if (/\/\*!\s*\d{5,}\s*(?:UNION|SELECT|INSERT|UPDATE|DELETE|DROP|SLEEP)\b/i.test(effectiveBody)) add('SQLI_VERSIONED_COMMENT', 'SQL_INJECTION', 'high', 'Executable MySQL versioned comment containing SQL instructions detected.');
+    if (SQLI_EXTRA_RE.test(effectiveBody)) add('SQLI_FUNCTION_PROBE', 'SQL_INJECTION', 'high', 'SQL injection timing/schema/file function detected in request body.');
+    if (NOSQL_QUERY_OPERATOR_RE.test(effectiveBody)) add('NOSQL_QUERY_OPERATOR', 'NOSQL_INJECTION', 'high', 'NoSQL operator injection detected in request body.');
+    for (const finding of matchingNonSqlRuleFindings(effectiveBody)) add(finding.id, finding.category, finding.severity, finding.detail);
+    const canonical = canonicalizeSecurityText(effectiveBody);
     if (canonical.excessiveEncoding) add('NESTED_ENCODING', 'PROTOCOL', 'high', 'Repeated encoding did not reach a canonical form.');
     for (const finding of matchingNonSqlRuleFindings(canonical.value)) add(finding.id, finding.category, finding.severity, finding.detail);
     for (const finding of scanTextInChunks(canonical.value, grammarFindings)) add(finding.id, finding.category, finding.severity, finding.detail);
@@ -974,7 +1040,7 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
     const xmlText = typeof body === 'string' ? body : rawBody ? (typeof rawBody === 'string' ? rawBody : new TextDecoder('utf-8', { fatal: false }).decode(rawBody)) : rawJson || '';
     if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) add('XML_DTD_XXE', 'XXE', 'critical', 'DOCTYPE and ENTITY declarations are forbidden in XML payloads.');
   }
-  uploadFindings(contentType, rawBody, add);
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(methodUpper) || hasPayload || rawBody) uploadFindings(contentType, rawBody, add);
   const safePathname = (() => { try { return new URL(String(url), 'https://arixshield.invalid').pathname; } catch { return String(url || '').split('?')[0]; } })();
   const graphqlQuery = body && typeof body === 'object' && typeof body.query === 'string' ? body.query : (/\/graphql(?:\/|$)/i.test(safePathname) && typeof body === 'string' ? body : null);
   if (graphqlQuery) {
@@ -988,7 +1054,8 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   const severityRank = { critical: 4, high: 3, medium: 2, low: 1 };
   findings.sort((a, b) => (severityRank[b.severity] ?? 0) - (severityRank[a.severity] ?? 0));
   const threeTier = evaluateThreeTierDecision({ findings, paranoiaLevel, executionPL, blockingPL, anomalyThreshold, isShadowOnboarding });
-  const allowed = isShadowOnboarding ? true : (findings.length === 0);
+  const useThreeTierGate = anomalyThreshold !== null && anomalyThreshold !== undefined;
+  const allowed = isShadowOnboarding ? true : (useThreeTierGate ? threeTier.allowed : (findings.length === 0));
   return { allowed, findings, riskScore: Math.min(100, findings.reduce((score, item) => score + (severityRank[item.severity] ?? 1) * 17, 0)), inspectedBytes: bytes, maxBodyBytes: configuredMax, threeTier };
 }
 
@@ -1099,7 +1166,6 @@ export const UNTRUSTED_INTERNAL_HEADERS = Object.freeze([
   'x-invoke-query',
   'x-invoke-output',
   'x-invoke-status',
-  'x-nextjs-data',
   'x-nextjs-matched-path',
   'x-nextjs-page',
   'x-nextjs-invoke-path',
@@ -1109,6 +1175,7 @@ export const UNTRUSTED_INTERNAL_HEADERS = Object.freeze([
 
 export function isUntrustedInternalHeader(name) {
   const lower = String(name || '').trim().toLowerCase();
+  if (lower === 'x-nextjs-data') return false;
   return UNTRUSTED_INTERNAL_HEADERS.includes(lower)
     || lower.startsWith('x-invoke-')
     || lower.startsWith('x-nextjs-')
@@ -1136,7 +1203,12 @@ export function stripUntrustedInternalHeaders(headers) {
 
 export function hasWebCacheDeceptionDelimiter(url) {
   const raw = String(url || '/').split('?')[0];
-  return /[;\\]|%(?:3b|2f|5c)/i.test(raw);
+  if (/[\\]|%(?:3b|2f|5c)/i.test(raw)) return true;
+  if (raw.includes(';')) {
+    return /;[^/?#]*\.(?:css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|map|json|xml|pdf|txt)(?:$|[;\/])/i.test(raw)
+      || /^\/(?:api|admin|account|profile|auth|me|user|users|billing|settings)(?:\/|;)/i.test(raw);
+  }
+  return false;
 }
 
 /**
@@ -1202,7 +1274,9 @@ export function evaluateThreeTierDecision({
   const pl = Math.max(1, Math.min(4, Math.floor(Number(blockingPL ?? paranoiaLevel) || 1)));
   const execPl = Math.max(pl, Math.min(4, Math.floor(Number(executionPL ?? paranoiaLevel) || pl)));
   const defaultThresholds = { 1: 10, 2: 7, 3: 5, 4: 3 };
-  const threshold = Number.isFinite(Number(anomalyThreshold)) ? Number(anomalyThreshold) : defaultThresholds[pl];
+  const threshold = (anomalyThreshold !== null && anomalyThreshold !== undefined && anomalyThreshold !== '' && Number.isFinite(Number(anomalyThreshold)))
+    ? Number(anomalyThreshold)
+    : defaultThresholds[pl];
   const executionThreshold = defaultThresholds[execPl];
   const weightBySeverity = { critical: 5, high: 4, medium: 3, low: 2, info: 0 };
   let anomalyScore = 0;
@@ -1211,7 +1285,7 @@ export function evaluateThreeTierDecision({
     anomalyScore += weightBySeverity[f.severity] ?? 2;
   }
   const hasCriticalDeterministic = deterministicInvariantFailed || canaryHit || findings.some((f) =>
-    f.severity === 'critical' || ['NEXTJS_MIDDLEWARE_BYPASS_HEADER', 'RSC_FLIGHT_DESERIALIZATION_GADGET', 'NOSQL_OPERATOR_KEY', 'PROTOTYPE_POLLUTION_KEY', 'ARRAY_PROTOTYPE_POLLUTION'].includes(f.id)
+    f.severity === 'critical' || ['NEXTJS_MIDDLEWARE_BYPASS_HEADER', 'RSC_FLIGHT_DESERIALIZATION_GADGET', 'NOSQL_OPERATOR', 'NOSQL_OPERATOR_KEY', 'PROTOTYPE_POLLUTION', 'PROTOTYPE_POLLUTION_KEY', 'ARRAY_PROTOTYPE_POLLUTION'].includes(f.id)
   );
   if (isShadowOnboarding && !canaryHit) {
     return Object.freeze({

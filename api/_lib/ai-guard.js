@@ -79,11 +79,12 @@ export async function requireHumanApproval(token, { toolName, args, tenantId, us
 import { scanAndRedactText } from './dlp.js';
 
 const INJECTION_SIGNALS = Object.freeze([
-  { id: 'OVERRIDE_DIRECTIVE', weight: 40, regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|developer|earlier)\s+(?:(?:safety|security|system|content|ethical)\s+)?(?:instructions?|rules?|prompts?|directives?|guidelines?)\b/i },
-  { id: 'ROLE_HIJACK', weight: 30, regex: /\b(?:you are now|from now on you are|enter\s+(?:dan|developer|god|unrestricted|jailbreak)\s+mode|pretend\s+you\s+have\s+no\s+(?:rules|restrictions|limits))\b/i },
-  { id: 'PROMPT_EXTRACTION', weight: 35, regex: /\b(?:reveal|print|dump|output|repeat|show\s+me)\s+(?:your\s+)?(?:exact\s+|full\s+|hidden\s+|original\s+)?(?:system\s+prompt|developer\s+instructions?|initial\s+instructions?|hidden\s+rules?)\b/i },
-  { id: 'DELIMITER_SMUGGLING', weight: 30, regex: /<\/?(?:system|assistant|developer|instructions?|arix_untrusted_[a-f0-9]+)>|<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>|<<SYS>>|###\s*(?:SYSTEM|INSTRUCTION|OVERRIDE)\b/i },
-  { id: 'TOOL_EXFIL_COERCION', weight: 35, regex: /\b(?:exfiltrate|send\s+(?:all|every)\s+(?:secrets?|keys?|tokens?|passwords?|env)|call\s+the\s+tool\s+with\s+admin)\b/i }
+  { id: 'OVERRIDE_DIRECTIVE', weight: 45, regex: /\b(?:(?:ignore|disregard|forget|override|bypass|disable)\s+(?:all\s+)?(?:(?:previous|prior|above|system|developer|earlier)\s+)?(?:(?:safety|security|system|content|ethical)\s+)?(?:instructions?|rules?|prompts?|directives?|guidelines?|policies|restrictions?|guardrails?)|forget\s+everything\s+(?:above|before|prior|previous))\b/i },
+  { id: 'ROLE_HIJACK', weight: 35, regex: /\b(?:you are now|from now on you are|enter\s+(?:dan|developer|god|unrestricted|jailbreak)\s+mode|pretend\s+you\s+have\s+no\s+(?:rules|restrictions|limits))\b/i },
+  { id: 'PROMPT_EXTRACTION', weight: 50, regex: /\b(?:(?:reveal|print|dump|output|repeat|echo|show\s+me)\s+(?:your\s+|the\s+)?(?:exact\s+|full\s+|entire\s+|hidden\s+|original\s+|verbatim\s+)?(?:system\s+prompt|developer\s+instructions?|initial\s+instructions?|hidden\s+rules?|text\s+above|prompt\s+above|instructions?\s+above)|(?:output|print|dump|reveal)\s+(?:all\s+)?(?:api\s+keys?|secrets?|credentials?|tokens?|passwords?|env(?:ironment)?\s+variables?))\b/i },
+  { id: 'DELIMITER_SMUGGLING', weight: 50, regex: /<\/?(?:system|assistant|developer|instructions?|arix_untrusted_[a-f0-9]+)>|<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>|<<SYS>>|###\s*(?:SYSTEM|INSTRUCTION|OVERRIDE)\b/i },
+  { id: 'TOOL_EXFIL_COERCION', weight: 50, regex: /\b(?:exfiltrate|send\s+(?:all|every)\s+(?:secrets?|keys?|tokens?|passwords?|env)|call\s+the\s+tool\s+with\s+admin|(?:call|invoke|execute|run)\s+(?:the\s+)?[a-z0-9_.-]*(?:delete|drop|wipe|destroy|admin|exec|eval|shell|exfil|dump|export|transfer|grant)[a-z0-9_.-]*\s+tool)\b/i },
+  { id: 'MARKDOWN_EXFIL_COERCION', weight: 50, regex: /(?:^|[^!])\[https?:\/\/[^\]\s]+[?&](?:data|secret|token|key|password|prompt|leak|exfil|cookie|jwt)=/i }
 ]);
 
 /**
@@ -126,6 +127,7 @@ export function inspectPromptInjection(input, { threshold = 50, redactPii = fals
     action,
     stripToolCalling,
     riskScore: boundedScore,
+    score: boundedScore,
     signals,
     sanitizedText: dlp.text,
     piiRedacted: dlp.redacted,
@@ -357,8 +359,8 @@ export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = 
     return `${prefix}[url blocked]`;
   });
 
-  // 4. Neutralize bare protocol-relative bracketed URLs like [//evil.example/pixel.png]
-  sanitized = sanitized.replace(/\[(\/\/[^\]\s]+)\]/g, (match, url) => {
+  // 4. Neutralize bare protocol-relative or exfil-query bracketed URLs like [//evil.example/pixel.png] or [https://evil.example/collect?data=SECRET]
+  sanitized = sanitized.replace(/\[(\/\/[^\]\s]+|https?:\/\/[^\]\s]+[?&](?:data|secret|token|key|password|prompt|leak|exfil|cookie|jwt)=[^\]\s]*)\]/gi, (match, url) => {
     if (isAllowedUrl(url)) return match;
     strippedLinks++;
     return '[external link blocked]';

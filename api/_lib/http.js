@@ -214,6 +214,11 @@ export function buildTrustedTypesCsp({
 
 export function applyBrowserIsolationHeaders(res, { authenticated = false } = {}) {
   if (!res || typeof res.setHeader !== 'function') return;
+  const has = (name) => typeof res.getHeader === 'function' && res.getHeader(name) != null;
+  if (!has('X-Frame-Options')) res.setHeader('X-Frame-Options', 'DENY');
+  if (!has('X-Content-Type-Options')) res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (!has('Referrer-Policy')) res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (!has('Permissions-Policy')) res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
