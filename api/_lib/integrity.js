@@ -9,10 +9,18 @@ let cachedPromise;
 const root = process.cwd();
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const signedFields = (manifest) => JSON.stringify({ schema: manifest.schema, algorithm: manifest.algorithm, fileCount: manifest.fileCount, rootDigest: manifest.rootDigest, files: manifest.files });
-const SOURCE_PATH_PATTERN = /^(?:proxy(?:-core)?\.js|(?:api|sdk|edge|scripts|public|test|security-test-pack|state)\/[A-Za-z0-9._/-]+\.(?:js|mjs|html))$/;
+// IMPORTANT (Single Source of Truth for Manifest Paths — do not diverge):
+// Both scripts/check.mjs (--write-manifest) and verifyRuntimeIntegrity() MUST use
+// validManifestPath() below. If scripts/check.mjs writes any path outside this
+// allowlist (for example, repo-root benchmark scripts like test-ai-guard-suite.mjs),
+// verifyRuntimeIntegrity() will reject its own manifest with
+// INTEGRITY_MANIFEST_ENTRY_INVALID and fail /api/shield with HTTP 503 during
+// `vercel build` and at runtime. If you add a new tracked top-level directory,
+// update SOURCE_PATH_PATTERN here once so writer and verifier stay in lockstep.
+export const SOURCE_PATH_PATTERN = /^(?:proxy(?:-core)?\.js|(?:api|sdk|edge|scripts|public|test|security-test-pack|state)\/[A-Za-z0-9._/-]+\.(?:js|mjs|html))$/;
 const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', '.vercel', '.next', 'coverage']);
 
-function validManifestPath(path) {
+export function validManifestPath(path) {
   if (typeof path !== 'string' || !SOURCE_PATH_PATTERN.test(path)) return false;
   const segments = path.split('/');
   return segments.every((part) => part && part !== '.' && part !== '..');

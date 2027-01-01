@@ -11,6 +11,7 @@ import {
 import { compileLinearRegex } from '../api/_lib/linear-nfa.js';
 import { createDrrScheduler } from '../api/_lib/drr-scheduler.js';
 import { inspectPromptInjection, sanitizeAgentMarkdownOutput } from '../api/_lib/ai-guard.js';
+import { validManifestPath, verifyRuntimeIntegrity } from '../api/_lib/integrity.js';
 import { createEdgeGatewayServer } from '../edge/gateway.mjs';
 
 test('1. Forensic P0: evaluateThreeTierDecision fixes Number(null)===0 and Rule ID alignment (NOSQL_OPERATOR / PROTOTYPE_POLLUTION)', () => {
@@ -162,4 +163,13 @@ test('5. Forensic P1/P2: AI Guard exposes score alias + Markdown exfil sanitizat
     upstream.closeAllConnections?.();
     upstream.close();
   }
+});
+
+test('6. Vercel Build Guard: manifest writer and runtime integrity share validManifestPath (extra root scripts cannot break 503)', async () => {
+  assert.equal(validManifestPath('api/shield.js'), true);
+  assert.equal(validManifestPath('proxy.js'), true);
+  assert.equal(validManifestPath('test-ai-guard-suite.mjs'), false);
+  assert.equal(validManifestPath('benchmarks/run.mjs'), false);
+  const integrity = await verifyRuntimeIntegrity({ refresh: true });
+  assert.equal(integrity.ok, true, `Runtime integrity must pass: ${JSON.stringify(integrity.issues)}`);
 });

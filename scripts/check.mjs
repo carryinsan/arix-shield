@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { PASSWORD_KDF, LEGACY_PBKDF2_ITERATIONS, CLEARANCE_RSA_MIN_BITS, HIBP_LOOKUP_TIMEOUT_MS } from '../api/_lib/security-constants.js';
 import { auditJsSourceForDirectDb, tokenizeJsCode as sharedTokenizeJsCode } from './db-audit-ast.mjs';
+import { validManifestPath } from '../api/_lib/integrity.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifestPath = join(root, 'docs', 'INTEGRITY-MANIFEST.json');
@@ -180,6 +181,13 @@ for (const file of repositoryFiles) {
 const entries = [];
 for (const file of sourceFiles) {
   const rel = posix.normalize(relative(root, file).split('\\').join('/'));
+  // IMPORTANT (Vercel build & runtime integrity invariant — do not remove):
+  // Only manifest files accepted by validManifestPath() from api/_lib/integrity.js.
+  // Extra repo-root or benchmark scripts (e.g. test-ai-guard-suite.mjs) are still
+  // syntax- and secret-scanned above, but MUST NOT be written into
+  // api/_integrity-manifest.json or verifyRuntimeIntegrity() will reject its own
+  // manifest with INTEGRITY_MANIFEST_ENTRY_INVALID and return 503 on /api/shield.
+  if (!validManifestPath(rel)) continue;
   entries.push({ path: rel, sha256: sha256(await readFile(file)) });
 }
 const rootDigest = sha256(JSON.stringify(entries));

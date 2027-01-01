@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 166,
-  "rootDigest": "d228fbda9c4dd24e1e683a7b18bfa637a3ffd8bceefcbebd0d9eef9f706fedd4",
+  "rootDigest": "a0f849a9bc87a542af033dd050aa7976830c8a3d1842908debece48efdd2b330",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -143,7 +143,7 @@
     },
     {
       "path": "api/_lib/integrity.js",
-      "sha256": "03ce0f2b061e86f04cc60a93549768f355643f99d31e9c386d83399b287e685b"
+      "sha256": "f631eace8acfaafb9414e0d2a888bc6b5cf24c699221de56d75b167f782cfab3"
     },
     {
       "path": "api/_lib/kms.js",
@@ -359,7 +359,7 @@
     },
     {
       "path": "scripts/check.mjs",
-      "sha256": "7c2238c92683a4d3ad9f3d488716327d7ddf521127698882de9c7ac1dc53729f"
+      "sha256": "9ac289a070fe17c342b00c1338a8c38d4034e5a4c13dbb4305fe57e461d09d8a"
     },
     {
       "path": "scripts/compile-breach-filter.mjs",
@@ -567,7 +567,7 @@
     },
     {
       "path": "test/forensic-audit-v2-fixes.test.js",
-      "sha256": "fbc2a7e5f82d55261c2b269e66523fab343c45101619f87671a313255f37bba1"
+      "sha256": "621ce7e6b774b533b16f21db75f9cee3484973e137cf24f03cff65894f28246a"
     },
     {
       "path": "test/grounded-hardening.test.js",
