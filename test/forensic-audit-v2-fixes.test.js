@@ -69,6 +69,15 @@ test('3. Forensic P1: WCP & BlazeHTTP FP fixes (Floodlight ; path, repeated ?w=a
   assert.equal(hasWebCacheDeceptionDelimiter('/pixel/conv/ppt=14003;g=homepage;gid=36430;'), false);
   assert.equal(hasWebCacheDeceptionDelimiter('/api/me;style.css'), true);
   assert.equal(hasWebCacheDeceptionDelimiter('/account/profile%3bavatar.png'), true);
+  // Benign REST path param with %2F allowed; traversal/cache-deception/sensitive-route %2F still blocked
+  assert.equal(hasWebCacheDeceptionDelimiter('/SpiderLabs/ModSecurity/overview_actions/v3%2Fmaster'), false);
+  const benignRestSlash = inspectRequest({ method: 'GET', url: '/SpiderLabs/ModSecurity/overview_actions/v3%2Fmaster' });
+  assert.equal(benignRestSlash.allowed, true, `Benign %2F REST path should pass: ${JSON.stringify(benignRestSlash.findings)}`);
+  assert.equal(hasWebCacheDeceptionDelimiter('/api%2Fadmin'), true);
+  assert.equal(hasWebCacheDeceptionDelimiter('/account/profile%2F..%2Fadmin'), true);
+  assert.equal(hasWebCacheDeceptionDelimiter('/profile%2Favatar.css'), true);
+  assert.equal(hasWebCacheDeceptionDelimiter('/repo/v3%252Fmaster'), true);
+  assert.equal(inspectRequest({ method: 'GET', url: '/api%2Fadmin' }).allowed, false);
 
   const ashley = inspectRequest({
     method: 'GET',

@@ -3,7 +3,7 @@
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
   "fileCount": 166,
-  "rootDigest": "c43a4d6de07034159ecbf41acbafac90f9525c80a6bccd5f2881a28fc13fafdf",
+  "rootDigest": "d228fbda9c4dd24e1e683a7b18bfa637a3ffd8bceefcbebd0d9eef9f706fedd4",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "api/_lib/waf-engine.js",
-      "sha256": "e0d2c4ee46be1002ebe1b51176dc40b6a0fd93e0d36049abe37bd7fa86dd67c1"
+      "sha256": "1b42796d19038c3048facb715df63dff6b59cd6a02b1811db676503fb49ff107"
     },
     {
       "path": "api/_lib/watermark.js",
@@ -351,7 +351,7 @@
     },
     {
       "path": "scripts/build.mjs",
-      "sha256": "661a3db9d2a46acfc476e174726f44d31d790de6107b10d6c7fd85ce9d0903db"
+      "sha256": "126fa95950f188f647c4da5aca18b393bb0741b6a05ded349bfa58f323c02c47"
     },
     {
       "path": "scripts/check-openapi-coverage.mjs",
@@ -567,7 +567,7 @@
     },
     {
       "path": "test/forensic-audit-v2-fixes.test.js",
-      "sha256": "0d28f505247f51a2ae4d9378a643ca6ec0cd76685631615665e1edfa143c8250"
+      "sha256": "fbc2a7e5f82d55261c2b269e66523fab343c45101619f87671a313255f37bba1"
     },
     {
       "path": "test/grounded-hardening.test.js",

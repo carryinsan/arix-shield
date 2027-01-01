@@ -720,7 +720,15 @@ function normalizePathForInspection(input) {
       if (segment === '..') stack.pop();
       else stack.push(segment);
     }
-    if (segments.some((segment) => /[\\/\0]/.test(segment))) return null;
+    if (segments.some((segment) => /[\\\0]/.test(segment))) return null;
+    if (segments.some((segment) => segment.includes('/'))) {
+      if (hasWebCacheDeceptionDelimiter(input)) return null;
+      for (const segment of segments) {
+        if (!segment.includes('/')) continue;
+        const parts = segment.split('/');
+        if (parts.some((p) => !p || p === '.' || p === '..')) return null;
+      }
+    }
     return `/${stack.join('/')}${parsed.search}`;
   } catch { return null; }
 }
@@ -1203,7 +1211,14 @@ export function stripUntrustedInternalHeaders(headers) {
 
 export function hasWebCacheDeceptionDelimiter(url) {
   const raw = String(url || '/').split('?')[0];
-  if (/[\\]|%(?:3b|2f|5c)/i.test(raw)) return true;
+  if (/[\\]|%(?:3b|5c|252f|00)/i.test(raw)) return true;
+  if (/%2f/i.test(raw)) {
+    if (/(?:\.{2}|%2e)/i.test(raw)) return true;
+    if (/(?:\/%2f|%2f\/|%2f%2f)/i.test(raw)) return true;
+    if (/%2f[^/?#]*\.(?:css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|map|json|xml|pdf|txt)(?:$|[;\/])/i.test(raw)) return true;
+    if (/^\/(?:api|admin|account|profile|auth|me|user|users|billing|settings|internal|debug|metrics)(?:\/|%2f|;|$)/i.test(raw)) return true;
+    if (/%2f(?:api|admin|account|profile|auth|me|user|users|billing|settings|internal|debug|metrics)(?:\/|%2f|;|$)/i.test(raw)) return true;
+  }
   if (raw.includes(';')) {
     return /;[^/?#]*\.(?:css|js|mjs|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|map|json|xml|pdf|txt)(?:$|[;\/])/i.test(raw)
       || /^\/(?:api|admin|account|profile|auth|me|user|users|billing|settings)(?:\/|;)/i.test(raw);

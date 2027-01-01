@@ -75,5 +75,8 @@ delete testEnv.UPSTASH_REDIS_REST_URL;
 delete testEnv.UPSTASH_REDIS_REST_TOKEN;
 delete testEnv.VERCEL;
 delete testEnv.VERCEL_ENV;
+delete testEnv.ARIX_REQUIRE_HARDENED_HOST;
+delete testEnv.UPSTASH_REDIS_SECONDARY_REST_URL;
+delete testEnv.UPSTASH_REDIS_SECONDARY_REST_TOKEN;
 run(['--test', '--test-concurrency=1', ...tests], `run ${tests.length} deterministic security test files serially (isolated in-memory state)`, testEnv);
 process.stdout.write('[build] Production source/configuration gates and local regression suite passed. Live infrastructure and independent compliance assessment remain separate release gates.\n');
