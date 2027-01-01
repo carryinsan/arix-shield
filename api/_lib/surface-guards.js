@@ -20,6 +20,7 @@ export function createWebSocketSseGuard({
   maxMessageBytes = 64 * 1024,
   idleTimeoutMs = 60_000,
   maxStreamDurationMs = 15 * 60_000,
+  requireGraphQlConnectionInit = false,
   authenticateHandshake = null
 } = {}) {
   const connections = new Map();
@@ -42,6 +43,17 @@ export function createWebSocketSseGuard({
     } = {}) {
       const id = String(connectionId || '').trim();
       if (!id) return Object.freeze({ allowed: false, status: 400, reason: 'CONNECTION_ID_REQUIRED' });
+      // Reject h2c upgrade smuggling and body-bearing WebSocket upgrades (CVE-2026-69243)
+      const normHeaders = Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), String(v ?? '')]));
+      if (String(normHeaders.upgrade || '').toLowerCase() === 'h2c') {
+        return Object.freeze({ allowed: false, status: 400, reason: 'H2C_UPGRADE_SMUGGLING_BLOCKED' });
+      }
+      if (protocol === 'websocket') {
+        const cl = Number(normHeaders['content-length'] || 0);
+        if ((Number.isFinite(cl) && cl > 0) || Boolean(normHeaders['transfer-encoding'])) {
+          return Object.freeze({ allowed: false, status: 400, reason: 'WEBSOCKET_UPGRADE_BODY_FORBIDDEN' });
+        }
+      }
       if (!originAllowed(origin)) return Object.freeze({ allowed: false, status: 403, reason: 'ORIGIN_NOT_ALLOWED' });
       if (connections.size >= maxTotalConnections) {
         return Object.freeze({ allowed: false, status: 503, reason: 'MAX_TOTAL_CONNECTIONS' });
@@ -62,13 +74,14 @@ export function createWebSocketSseGuard({
         createdAt: now,
         lastActivityAt: now,
         windowStart: now,
-        frameCount: 0
+        frameCount: 0,
+        graphqlInitialized: !requireGraphQlConnectionInit
       });
       actorCounts.set(actor, currentActorCount + 1);
       return Object.freeze({ allowed: true, connectionId: id, protocol, maxMessageBytes, idleTimeoutMs });
     },
 
-    inspectFrame({ connectionId, byteLength = 0, now = Date.now() } = {}) {
+    inspectFrame({ connectionId, byteLength = 0, payload = null, now = Date.now() } = {}) {
       const conn = connections.get(String(connectionId || ''));
       if (!conn) return Object.freeze({ allowed: false, closeCode: 1008, reason: 'UNKNOWN_CONNECTION' });
       if (now - conn.lastActivityAt > idleTimeoutMs) {
@@ -89,7 +102,19 @@ export function createWebSocketSseGuard({
       if (conn.frameCount > maxFramesPerMinute) {
         return Object.freeze({ allowed: false, closeCode: 1008, reason: 'FRAME_RATE_LIMIT_EXCEEDED' });
       }
-      return Object.freeze({ allowed: true, remainingFrames: maxFramesPerMinute - conn.frameCount });
+      if (requireGraphQlConnectionInit && payload != null) {
+        let msg = payload;
+        if (typeof payload === 'string' || Buffer.isBuffer(payload)) {
+          try { msg = JSON.parse(String(payload)); } catch { msg = null; }
+        }
+        const msgType = String(msg?.type || '').toLowerCase();
+        if (msgType === 'connection_init') {
+          conn.graphqlInitialized = true;
+        } else if (!conn.graphqlInitialized && (msgType === 'subscribe' || msgType === 'start' || msgType === 'query' || msgType === 'mutation')) {
+          return Object.freeze({ allowed: false, closeCode: 4401, reason: 'GRAPHQL_WS_PRE_INIT_AUTH_BYPASS' });
+        }
+      }
+      return Object.freeze({ allowed: true, remainingFrames: maxFramesPerMinute - conn.frameCount, graphqlInitialized: conn.graphqlInitialized });
     },
 
     sweepIdle(now = Date.now()) {
@@ -378,5 +403,233 @@ export function createPasswordSprayDetector({
       });
     },
     get size() { return buckets.size; }
+  });
+}
+
+
+// ---------------------------------------------------------------------------
+// 5. GraphQL Per-Resolver & Batch Operation Quota Guard
+// ---------------------------------------------------------------------------
+
+const FORBIDDEN_GRAPHQL_ALIASES = new Set(['__proto__', 'constructor', 'prototype']);
+
+function countGraphQlOperationCost(queryText) {
+  const text = String(queryText || '').slice(0, 200_000);
+  let aliases = 0;
+  let resolvers = 0;
+  let depth = 0;
+  let maxDepth = 0;
+  let inString = false;
+  let escaped = false;
+  let inComment = false;
+  let token = '';
+  const aliasNames = [];
+  let prototypeAlias = null;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inComment) { if (ch === '\n') inComment = false; continue; }
+    if (inString) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') inString = false; continue; }
+    if (ch === '#') { inComment = true; continue; }
+    if (ch === '"') { inString = true; continue; }
+    if (/[A-Za-z0-9_]/.test(ch)) { token += ch; continue; }
+    if (ch === ':') {
+      if (/^[_A-Za-z][_0-9A-Za-z]*$/.test(token) && depth >= 1) {
+        aliases++;
+        aliasNames.push(token);
+        if (FORBIDDEN_GRAPHQL_ALIASES.has(token.toLowerCase())) prototypeAlias = token;
+      }
+      token = '';
+      continue;
+    }
+    if (ch === '{') {
+      if (token && !/^(?:query|mutation|subscription|fragment|on)$/i.test(token)) resolvers++;
+      depth++;
+      maxDepth = Math.max(maxDepth, depth);
+      token = '';
+      continue;
+    }
+    if (ch === '}') {
+      if (token && depth >= 1 && !/^(?:true|false|null)$/i.test(token)) resolvers++;
+      depth = Math.max(0, depth - 1);
+      token = '';
+      continue;
+    }
+    if ((ch === '\n' || ch === ' ' || ch === ',') && token && depth >= 1) {
+      if (!/^(?:query|mutation|subscription|fragment|on|true|false|null)$/i.test(token)) resolvers++;
+    }
+    token = '';
+  }
+
+  // Visited-fragment cycle detection (A -> B -> A, CVE-2026-47706)
+  const fragmentSpreads = new Map();
+  const fragDefRe = /\bfragment\s+([_A-Za-z][_0-9A-Za-z]*)\s+on\s+[_A-Za-z][_0-9A-Za-z]*\s*\{/g;
+  let m;
+  while ((m = fragDefRe.exec(text)) !== null) {
+    const fragName = m[1];
+    let brace = 1;
+    let pos = m.index + m[0].length;
+    const bodyStart = pos;
+    while (pos < text.length && brace > 0) {
+      if (text[pos] === '{') brace++;
+      else if (text[pos] === '}') brace--;
+      pos++;
+    }
+    const body = text.slice(bodyStart, Math.max(bodyStart, pos - 1));
+    const spreads = [];
+    const spreadRe = /\.\.\.\s*([_A-Za-z][_0-9A-Za-z]*)/g;
+    let sm;
+    while ((sm = spreadRe.exec(body)) !== null) {
+      if (sm[1] !== 'on') spreads.push(sm[1]);
+    }
+    fragmentSpreads.set(fragName, spreads);
+  }
+  let circularFragment = null;
+  const visiting = new Set();
+  const visited = new Set();
+  const dfs = (name) => {
+    if (visiting.has(name)) { circularFragment = name; return; }
+    if (visited.has(name)) return;
+    visiting.add(name);
+    for (const next of (fragmentSpreads.get(name) || [])) {
+      dfs(next);
+      if (circularFragment) return;
+    }
+    visiting.delete(name);
+    visited.add(name);
+  };
+  for (const name of fragmentSpreads.keys()) {
+    dfs(name);
+    if (circularFragment) break;
+  }
+
+  return { aliases, aliasNames, prototypeAlias, circularFragment, resolvers: Math.max(1, resolvers), maxDepth };
+}
+/**
+ * Enforces per-resolver GraphQL operation quotas (counting aliases and batched
+ * array operations individually rather than per HTTP request).
+ */
+export function createGraphQlOperationQuotaGuard({
+  maxBatchSize = 5,
+  maxAliasesPerOperation = 4,
+  maxResolversPerRequest = 40,
+  maxResolversPerWindow = 200,
+  windowMs = 60_000,
+  maxActors = 10_000,
+  allowedAliases = null
+} = {}) {
+  const aliasAllowSet = Array.isArray(allowedAliases) ? new Set(allowedAliases.map(String)) : null;
+  const actorBuckets = new Map();
+
+  function evaluate(arg = {}) {
+    const isDirect = Array.isArray(arg) || (arg && typeof arg === 'object' && typeof arg.query === 'string' && arg.payload === undefined);
+    const actorId = isDirect ? 'anonymous' : (arg?.actorId ?? 'anonymous');
+    const payload = isDirect ? arg : arg?.payload;
+    const now = isDirect ? Date.now() : (arg?.now ?? Date.now());
+    const ops = Array.isArray(payload) ? payload : (payload && typeof payload === 'object' ? [payload] : []);
+    if (!ops.length) return Object.freeze({ allowed: true, operationCount: 0, totalResolvers: 0, totalAliases: 0 });
+    if (ops.length > maxBatchSize) {
+      return Object.freeze({ allowed: false, code: 'GRAPHQL_BATCH_LIMIT_EXCEEDED', operationCount: ops.length, maxBatchSize });
+    }
+    let totalResolvers = 0;
+    let totalAliases = 0;
+    for (const op of ops) {
+      const q = typeof op === 'string' ? op : (typeof op?.query === 'string' ? op.query : '');
+      if (!q) continue;
+      const cost = countGraphQlOperationCost(q);
+      if (cost.circularFragment) {
+        return Object.freeze({ allowed: false, code: 'GRAPHQL_CIRCULAR_FRAGMENT', fragment: cost.circularFragment });
+      }
+      if (cost.prototypeAlias) {
+        return Object.freeze({ allowed: false, code: 'GRAPHQL_PROTOTYPE_ALIAS', alias: cost.prototypeAlias });
+      }
+      if (aliasAllowSet && cost.aliasNames.some((a) => !aliasAllowSet.has(a))) {
+        const disallowed = cost.aliasNames.find((a) => !aliasAllowSet.has(a));
+        return Object.freeze({ allowed: false, code: 'GRAPHQL_ALIAS_NOT_ALLOWLISTED', alias: disallowed });
+      }
+      if (cost.aliases > maxAliasesPerOperation) {
+        return Object.freeze({ allowed: false, code: 'GRAPHQL_ALIAS_LIMIT_EXCEEDED', aliases: cost.aliases, maxAliasesPerOperation });
+      }
+      totalAliases += cost.aliases;
+      totalResolvers += cost.resolvers + cost.aliases;
+    }
+    if (totalResolvers > maxResolversPerRequest) {
+      return Object.freeze({ allowed: false, code: 'GRAPHQL_RESOLVER_REQUEST_LIMIT_EXCEEDED', totalResolvers, maxResolversPerRequest });
+    }
+    const key = String(actorId || 'anonymous').slice(0, 180);
+    let bucket = actorBuckets.get(key);
+    if (!bucket || now - bucket.windowStart >= windowMs) {
+      if (!bucket && actorBuckets.size >= maxActors) {
+        const oldest = actorBuckets.keys().next().value;
+        if (oldest !== undefined) actorBuckets.delete(oldest);
+      }
+      bucket = { windowStart: now, resolvers: 0 };
+      actorBuckets.set(key, bucket);
+    }
+    if (bucket.resolvers + totalResolvers > maxResolversPerWindow) {
+      return Object.freeze({
+        allowed: false,
+        code: 'GRAPHQL_RESOLVER_QUOTA_EXCEEDED',
+        usedResolvers: bucket.resolvers,
+        requestedResolvers: totalResolvers,
+        maxResolversPerWindow
+      });
+    }
+    bucket.resolvers += totalResolvers;
+    return Object.freeze({
+      allowed: true,
+      operationCount: ops.length,
+      totalResolvers,
+      totalAliases,
+      remainingResolvers: maxResolversPerWindow - bucket.resolvers
+    });
+  }
+
+  return Object.freeze({ evaluate, clear: () => actorBuckets.clear() });
+}
+
+
+/**
+ * gRPC Framing, Message-Size, Metadata & Continuous Per-Frame Session-Revocation Guard.
+ */
+export function createGrpcGuard({
+  maxMessageBytes = 1024 * 1024,
+  maxMetadataHeaders = 40,
+  isSessionRevoked = null
+} = {}) {
+  return Object.freeze({
+    inspectRequest({ headers = {}, frameBuffer = null, sessionId = null } = {}) {
+      const normalized = {};
+      let count = 0;
+      for (const [k, v] of Object.entries(headers || {})) {
+        count += 1;
+        normalized[String(k).toLowerCase()] = String(v ?? '');
+      }
+      if (count > maxMetadataHeaders) {
+        return Object.freeze({ allowed: false, status: 431, code: 'GRPC_METADATA_HEADER_LIMIT_EXCEEDED' });
+      }
+      const ct = normalized['content-type'] || '';
+      if (!ct.toLowerCase().startsWith('application/grpc')) {
+        return Object.freeze({ allowed: false, status: 415, code: 'GRPC_INVALID_CONTENT_TYPE' });
+      }
+      if (typeof isSessionRevoked === 'function' && sessionId && isSessionRevoked(sessionId)) {
+        return Object.freeze({ allowed: false, status: 403, code: 'GRPC_SESSION_REVOKED_MID_STREAM' });
+      }
+      if (frameBuffer) {
+        const buf = Buffer.isBuffer(frameBuffer) ? frameBuffer : Buffer.from(frameBuffer);
+        if (buf.length < 5) {
+          return Object.freeze({ allowed: false, status: 400, code: 'GRPC_TRUNCATED_FRAME_HEADER' });
+        }
+        const compressedFlag = buf[0];
+        if (compressedFlag !== 0 && compressedFlag !== 1) {
+          return Object.freeze({ allowed: false, status: 400, code: 'GRPC_INVALID_COMPRESSION_FLAG' });
+        }
+        const declaredLen = buf.readUInt32BE(1);
+        if (declaredLen > maxMessageBytes) {
+          return Object.freeze({ allowed: false, status: 413, code: 'GRPC_MESSAGE_SIZE_EXCEEDED', declaredLen, maxMessageBytes });
+        }
+      }
+      return Object.freeze({ allowed: true, status: 200, code: 'OK' });
+    }
   });
 }

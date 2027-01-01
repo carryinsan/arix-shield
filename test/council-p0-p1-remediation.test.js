@@ -260,9 +260,9 @@ test('[P1-04] Benign English prose containing "prototype" or "constructor" is no
   assert.equal(attack.allowed, false, 'Actual constructor[prototype] attack must be blocked');
 });
 
-test('[P1-05] arix-client.js narrows payment selectors, makes WebRTC opt-in, report-only scripts, and allows same-eTLD+1 subdomains', async () => {
+test('[P1-05] arix-client.js narrows payment selectors, enables default-on WebRTC guard with opt-out, report-only scripts, and allows same-eTLD+1 subdomains', async () => {
   const src = await readFile(new URL('../public/arix-client.js', import.meta.url), 'utf8');
-  assert.match(src, /arixBlockWebrtc === 'true'/);
+  assert.match(src, /arixAllowWebrtc !== 'true' && script\?\.dataset\?\.arixBlockWebrtc !== 'false'/);
   assert.match(src, /accounts\.google\.com/);
   assert.match(src, /getRegistrableDomain/);
   assert.ok(!src.includes('node.remove()'), 'Unverified third-party script detection must be report-only');

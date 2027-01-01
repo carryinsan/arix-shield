@@ -41,6 +41,33 @@
 
       <div id="threat-feed-warning" class="threat-warning hidden" role="status" aria-live="polite"></div>
 
+      <!-- Glass-Box Live Honesty Strip -->
+      <section class="card mt-12" id="glass-box-honesty-strip" aria-label="Glass-Box Live Honesty Strip">
+        <div class="snippet-toolbar">
+          <div>
+            <h2>Glass-Box Live Honesty Strip</h2>
+            <p class="card-sub">Transparent real-time telemetry: RAM fast-path vs. strict Redis, explicit fail-opens, retrospective catches, and audit integrity.</p>
+          </div>
+          <div class="inline-form">
+            <span class="status-tag" id="honesty-latency-pill">p50: 0 ms · p95: 0 ms</span>
+            <span class="status-pill is-good" id="honesty-audit-integrity">Audit Integrity: 100% (0 dropped, 0 fail-opens)</span>
+          </div>
+        </div>
+        <div class="dash-grid mt-12">
+          <article class="metric-card"><span>RAM Fast-Path Protected</span><strong id="honesty-ram-fast">0</strong><small>&lt;10 ms · 0 Redis calls (WAF + AI + DLP + Bloom Ban)</small></article>
+          <article class="metric-card"><span>Redis Strict-Path Verified</span><strong id="honesty-redis-strict">0</strong><small>Gear-3 burst / suspicious synchronous Redis checks</small></article>
+          <article class="metric-card"><span>Fail-Open / Degraded</span><strong id="honesty-fail-open">0</strong><small id="honesty-fail-open-detail">0 timeouts · 0 bodies truncated at 32 KB</small></article>
+          <article class="metric-card"><span>Retrospective Catches</span><strong id="honesty-retro-count">0</strong><small>Borderline allowed earlier → later confirmed hostile</small></article>
+          <article class="metric-card"><span>Dropped Telemetry Events</span><strong id="honesty-dropped-count">0</strong><small>Honest count of unflushed container/batch drops</small></article>
+        </div>
+        <div class="mt-12" id="honesty-sparkline-wrap">
+          <small class="muted-note">Live Latency Sparkline (p50 ms)</small>
+          <svg id="honesty-latency-sparkline" viewBox="0 0 240 40" width="240" height="40" role="img" aria-label="Live latency sparkline"></svg>
+        </div>
+        <div class="terminal compact-terminal mt-12" id="honesty-badges">No fail-open or body-truncation events recorded.</div>
+        <div class="terminal compact-terminal mt-12" id="honesty-retro-alerts">No retrospective catch alerts in the active window.</div>
+      </section>
+
       <div class="dash-grid">
         <article class="metric-card"><span>Total observed requests</span><strong id="metric-requests">—</strong><small>Recorded by ArixShield inspect / browser</small></article>
         <article class="metric-card"><span>Blocked attacks</span><strong id="metric-blocked">—</strong><small>Enforced threat decisions</small></article>

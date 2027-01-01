@@ -80,13 +80,59 @@ export function lockNativeEscapeHatches({
   });
 }
 
+
+/**
+ * Verifies whether Node.js was started with --disable-proto=throw (or delete)
+ * to eliminate V8 Object.prototype.__proto__ gadget paths at startup.
+ */
+export function verifyDisableProtoFlag({ execArgv = process.execArgv, strict = false } = {}) {
+  const args = Array.isArray(execArgv) ? execArgv.map(String) : [];
+  const hasThrow = args.some((a) => a === '--disable-proto=throw');
+  const hasDelete = args.some((a) => a === '--disable-proto=delete');
+  const protoDesc = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');
+  const runtimeDisabled = !protoDesc || (typeof protoDesc.set === 'function' && (() => {
+    try { const o = {}; o.__proto__ = {}; return false; } catch { return true; }
+  })());
+  const ok = hasThrow || hasDelete || runtimeDisabled;
+  if (strict && !ok) {
+    const err = new Error('ArixShield bootstrap-lock requires Node.js --disable-proto=throw in strict mode.');
+    err.code = 'ARIX_DISABLE_PROTO_REQUIRED';
+    throw err;
+  }
+  return Object.freeze({
+    ok,
+    mode: hasThrow ? 'throw' : (hasDelete ? 'delete' : (runtimeDisabled ? 'runtime-disabled' : 'enabled')),
+    recommendedFlag: '--disable-proto=throw'
+  });
+}
+
+/**
+ * Freezes critical intrinsic prototypes (Object.prototype, Array.prototype)
+ * or supplied target prototypes so prototype-pollution writes throw in strict mode.
+ */
+export function freezeCriticalPrototypes({
+  targets = [Object.prototype, Array.prototype]
+} = {}) {
+  const frozen = [];
+  for (const target of targets) {
+    if (!target || (typeof target !== 'object' && typeof target !== 'function')) continue;
+    try {
+      Object.freeze(target);
+      if (Object.isFrozen(target)) frozen.push(target.constructor?.name ? `${target.constructor.name}.prototype` : 'prototype');
+    } catch {}
+  }
+  return Object.freeze({ frozen: Object.freeze(frozen), count: frozen.length });
+}
+
 export function isBootstrapLocked() {
   return bootstrapLocked;
 }
 
 // Automatically engage when loaded via `ARIX_BOOTSTRAP_LOCK=1 node --import arixshield/bootstrap-lock app.js`
-export function registerPreImportLockdown({ freezeWrappers = true, registerEsmLoader = true } = {}) {
+export function registerPreImportLockdown({ freezeWrappers = true, registerEsmLoader = true, freezePrototypes = false, requireDisableProto = false } = {}) {
+  const disableProto = verifyDisableProtoFlag({ strict: requireDisableProto });
   const native = lockNativeEscapeHatches();
+  const prototypes = freezePrototypes ? freezeCriticalPrototypes() : Object.freeze({ frozen: Object.freeze([]), count: 0 });
   const runtime = installRuntimeInstrumentation({ freezeWrappers });
   let esmHookRegistered = false;
   if (registerEsmLoader && typeof Module.register === 'function') {
@@ -95,7 +141,7 @@ export function registerPreImportLockdown({ freezeWrappers = true, registerEsmLo
       esmHookRegistered = true;
     } catch {}
   }
-  return Object.freeze({ native, allowedHosts: [...runtime.allowedHosts], esmSynced: runtime.esmSynced, esmHookRegistered });
+  return Object.freeze({ native, disableProto, prototypes, allowedHosts: [...runtime.allowedHosts], esmSynced: runtime.esmSynced, esmHookRegistered });
 }
 
 export { installRuntimeInstrumentation, extractAutoAllowedHosts, inspectDnsHostname };

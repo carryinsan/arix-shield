@@ -2,6 +2,9 @@ import net from 'node:net';
 import tls from 'node:tls';
 import dns from 'node:dns';
 import childProcess from 'node:child_process';
+import fsMod from 'node:fs';
+import vmMod from 'node:vm';
+import pathMod from 'node:path';
 import Module from 'node:module';
 import diagnosticsChannel from 'node:diagnostics_channel';
 import { getArixContext } from './context.js';
@@ -76,6 +79,52 @@ export function isPrivateOrMetadataAddress(host) {
  * Inspects a DNS hostname before lookup/resolve.
  * Blocks NUL-byte truncation (CVE-2026-105482), control chars, and high-entropy DNS tunneling.
  */
+
+/**
+ * Resolves symlinks along existing ancestors to compute a canonical real path
+ * even when the leaf file does not yet exist (e.g. writeFile), then verifies
+ * strict containment inside declared allowlisted roots.
+ */
+export function resolveCanonicalPath(targetPath, baseDir = process.cwd()) {
+  const raw = typeof targetPath === 'string' ? targetPath : (targetPath instanceof URL ? targetPath.pathname : String(targetPath ?? ''));
+  if (!raw || /\u0000/.test(raw)) {
+    throw Object.assign(new Error('ArixShield fs_guard blocked NUL-byte or empty path.'), { code: 'ARIX_FS_PATH_INVALID' });
+  }
+  const abs = pathMod.resolve(baseDir, raw);
+  const parts = [];
+  let current = abs;
+  while (true) {
+    try {
+      const real = fsMod.realpathSync(current);
+      return parts.length ? pathMod.join(real, ...parts.reverse()) : real;
+    } catch {
+      const parent = pathMod.dirname(current);
+      if (parent === current) return abs;
+      parts.push(pathMod.basename(current));
+      current = parent;
+    }
+  }
+}
+
+export function inspectFsPathAccess(targetPath, { allowedRoots = [] } = {}) {
+  if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) {
+    return Object.freeze({ allowed: true, canonicalPath: null, reason: 'no_roots_configured' });
+  }
+  let canonical;
+  try {
+    canonical = resolveCanonicalPath(targetPath);
+  } catch (err) {
+    return Object.freeze({ allowed: false, code: err.code || 'ARIX_FS_PATH_INVALID', canonicalPath: null });
+  }
+  for (const root of allowedRoots) {
+    const canonicalRoot = resolveCanonicalPath(root);
+    if (canonical === canonicalRoot || canonical.startsWith(canonicalRoot.endsWith(pathMod.sep) ? canonicalRoot : canonicalRoot + pathMod.sep)) {
+      return Object.freeze({ allowed: true, canonicalPath: canonical, matchedRoot: canonicalRoot });
+    }
+  }
+  return Object.freeze({ allowed: false, code: 'ARIX_FS_PATH_ESCAPE', canonicalPath: canonical });
+}
+
 export function inspectDnsHostname(hostname, { allowedHosts = new Set() } = {}) {
   const raw = String(hostname ?? '');
   if (!raw || raw.length > 253) return { allowed: false, code: 'DNS_INVALID_LENGTH' };
@@ -114,6 +163,11 @@ export function installRuntimeInstrumentation({
   targetTls = tls,
   targetDns = dns,
   targetChildProcess = childProcess,
+  targetFs = null,
+  targetVm = null,
+  allowedFsRoots = [],
+  blockVmInRequest = true,
+  monitorUndici = true,
   getRequestContext = getArixContext,
   freezeWrappers = false
 } = {}) {
@@ -277,7 +331,91 @@ export function installRuntimeInstrumentation({
     if (typeof fn === 'function') assign(targetChildProcess, key, guardChildProcess(key, fn));
   }
 
-  const touchesRealBuiltins = targetNet === net || targetTls === tls || targetDns === dns || targetChildProcess === childProcess;
+
+  // --- node:fs canonical-path sink enforcement (fs_guard) inside active AsyncLocalStorage request contexts ---
+  const origFs = {};
+  const origFsPromises = {};
+  const fsSyncAndAsyncMethods = ['readFile', 'readFileSync', 'writeFile', 'writeFileSync', 'open', 'openSync', 'unlink', 'unlinkSync', 'readdir', 'readdirSync', 'createReadStream', 'createWriteStream', 'appendFile', 'appendFileSync', 'rm', 'rmSync'];
+  const fsPromiseMethods = ['readFile', 'writeFile', 'open', 'unlink', 'readdir', 'appendFile', 'rm'];
+  const fsRoots = Array.isArray(allowedFsRoots) ? allowedFsRoots.filter(Boolean) : [];
+  const checkFsArg = (apiName, filePath) => {
+    const ctx = typeof getRequestContext === 'function' ? getRequestContext() : null;
+    if (!ctx || !fsRoots.length) return;
+    if (typeof filePath === 'number') return; // file descriptor
+    const res = inspectFsPathAccess(filePath, { allowedRoots: fsRoots });
+    if (!res.allowed) {
+      publish({ type: 'FS_SINK_BLOCKED', api: apiName, code: res.code, route: ctx.route || ctx.path || '/' });
+      const err = new Error(`ArixShield fs_guard blocked ${apiName} outside allowlisted roots (${res.code}).`);
+      err.code = res.code;
+      throw err;
+    }
+  };
+  if (targetFs && fsRoots.length) {
+    for (const m of fsSyncAndAsyncMethods) {
+      if (typeof targetFs[m] === 'function') {
+        origFs[m] = targetFs[m];
+        assign(targetFs, m, function arixFsGuarded(filePath, ...rest) {
+          checkFsArg(`fs.${m}`, filePath);
+          return origFs[m].call(this, filePath, ...rest);
+        });
+      }
+    }
+    if (targetFs.promises) {
+      for (const m of fsPromiseMethods) {
+        if (typeof targetFs.promises[m] === 'function') {
+          origFsPromises[m] = targetFs.promises[m];
+          assign(targetFs.promises, m, async function arixFsPromisesGuarded(filePath, ...rest) {
+            checkFsArg(`fs.promises.${m}`, filePath);
+            return origFsPromises[m].call(this, filePath, ...rest);
+          });
+        }
+      }
+    }
+  }
+
+  // --- node:vm sink blocking inside active HTTP requests ---
+  const origVm = {};
+  const vmMethods = ['runInContext', 'runInNewContext', 'runInThisContext', 'compileFunction'];
+  if (targetVm && blockVmInRequest) {
+    for (const m of vmMethods) {
+      if (typeof targetVm[m] === 'function') {
+        origVm[m] = targetVm[m];
+        assign(targetVm, m, function arixVmGuarded(...args) {
+          const ctx = typeof getRequestContext === 'function' ? getRequestContext() : null;
+          if (ctx) {
+            publish({ type: 'VM_SINK_BLOCKED', api: `vm.${m}`, route: ctx.route || ctx.path || '/' });
+            const err = new Error(`ArixShield runtime guard blocked vm.${m}() inside an active HTTP request.`);
+            err.code = 'ARIX_VM_SINK_BLOCKED';
+            throw err;
+          }
+          return origVm[m].apply(this, args);
+        });
+      }
+    }
+  }
+
+  // --- native node:diagnostics_channel undici/fetch SSRF subscriber ---
+  let undiciHandler = null;
+  if (monitorUndici && typeof diagnosticsChannel.subscribe === 'function') {
+    undiciHandler = (message) => {
+      const origin = String(message?.request?.origin || '');
+      if (!origin) return;
+      try {
+        const host = new URL(origin).hostname.toLowerCase();
+        if (host && !allowSet.has(host) && isPrivateOrMetadataAddress(host)) {
+          publish({ type: 'UNDICI_SSRF_BLOCKED', host });
+          const err = new Error(`ArixShield undici diagnostics_channel blocked SSRF to "${host}".`);
+          err.code = 'ARIX_UNDICI_SSRF_BLOCKED';
+          throw err;
+        }
+      } catch (e) {
+        if (e?.code === 'ARIX_UNDICI_SSRF_BLOCKED') throw e;
+      }
+    };
+    try { diagnosticsChannel.subscribe('undici:request:create', undiciHandler); } catch {}
+  }
+
+  const touchesRealBuiltins = targetNet === net || targetTls === tls || targetDns === dns || targetChildProcess === childProcess || targetFs === fsMod || targetVm === vmMod;
   if (touchesRealBuiltins && typeof Module.syncBuiltinESMExports === 'function') {
     try { Module.syncBuiltinESMExports(); } catch {}
   }
@@ -311,6 +449,16 @@ export function installRuntimeInstrumentation({
       if (orig.spawnSync) targetChildProcess.spawnSync = orig.spawnSync;
       if (orig.execSync) targetChildProcess.execSync = orig.execSync;
       if (orig.execFileSync) targetChildProcess.execFileSync = orig.execFileSync;
+      if (targetFs) {
+        for (const [m, fn] of Object.entries(origFs)) targetFs[m] = fn;
+        if (targetFs.promises) for (const [m, fn] of Object.entries(origFsPromises)) targetFs.promises[m] = fn;
+      }
+      if (targetVm) {
+        for (const [m, fn] of Object.entries(origVm)) targetVm[m] = fn;
+      }
+      if (undiciHandler && typeof diagnosticsChannel.unsubscribe === 'function') {
+        try { diagnosticsChannel.unsubscribe('undici:request:create', undiciHandler); } catch {}
+      }
       if (touchesRealBuiltins && typeof Module.syncBuiltinESMExports === 'function') {
         try { Module.syncBuiltinESMExports(); } catch {}
       }

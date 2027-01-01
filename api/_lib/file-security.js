@@ -1,4 +1,4 @@
-import { inflateRawSync } from 'node:zlib';
+import { inflateRawSync, inflateSync } from 'node:zlib';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 const DEFAULTS = Object.freeze({ maxEntries: 256, maxUncompressedBytes: 25 * 1024 * 1024, maxEntryBytes: 10 * 1024 * 1024, maxRatio: 25, ratioMinUncompressedBytes: 10 * 1024 * 1024, maxImagePixels: 25_000_000, maxImageDimension: 8192 });
@@ -242,16 +242,76 @@ export function readZipEntry(buffer, entry, { maxOutputLength = DEFAULTS.maxEntr
   return output;
 }
 
+export function inspectXmlSafe(input, { maxBytes = 5 * 1024 * 1024 } = {}) {
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(String(input ?? ''), 'utf8');
+  if (bytes.length > maxBytes) return { safe: false, reason: 'XML_SIZE_LIMIT' };
+  const text = bytes.toString('utf8');
+  if (/<!\s*DOCTYPE\b/i.test(text)) return { safe: false, reason: 'XML_DOCTYPE_FORBIDDEN' };
+  if (/<!\s*ENTITY\b/i.test(text)) return { safe: false, reason: 'XML_ENTITY_FORBIDDEN' };
+  if (/\bSYSTEM\s+["'](?:file|http|https|ftp|gopher|expect|php|jar):/i.test(text)) return { safe: false, reason: 'XML_EXTERNAL_ENTITY_URI' };
+  // Billion Laughs / entity expansion heuristic
+  const entityRefs = text.match(/&[A-Za-z_][A-Za-z0-9_.-]{1,64};/g) || [];
+  const customRefs = entityRefs.filter((r) => !/^&(?:amp|lt|gt|quot|apos);$/i.test(r));
+  if (customRefs.length > 8) return { safe: false, reason: 'XML_ENTITY_EXPANSION_DETECTED', count: customRefs.length };
+  return { safe: true };
+}
+
+export function inspectSvgSafe(input, options = {}) {
+  const xmlCheck = inspectXmlSafe(input, options);
+  if (!xmlCheck.safe) return { safe: false, reason: `SVG_${xmlCheck.reason}` };
+  const text = Buffer.isBuffer(input) ? input.toString('utf8') : String(input ?? '');
+  if (/<\s*script\b|<\s*foreignObject\b|\bon[a-z]{2,20}\s*=|javascript\s*:/i.test(text)) {
+    return { safe: false, reason: 'SVG_ACTIVE_CONTENT' };
+  }
+  return { safe: true };
+}
+
 export function inspectPdfActiveContent(input) {
   const buffer = Buffer.from(input || []);
   if (buffer.length > 25 * 1024 * 1024) return { safe: false, reason: 'PDF_SIZE_LIMIT' };
   if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) return { safe: false, reason: 'PDF_MAGIC_INVALID' };
   const text = buffer.toString('latin1');
-  const patterns = [/\/JavaScript\b/i, /\/JS\b/i, /\/Launch\b/i, /\/OpenAction\b/i, /\/AA\b/i, /\/EmbeddedFiles\b/i];
+  const patterns = [
+    /\/JavaScript\b/i,
+    /\/JS\b/i,
+    /\/Launch\b/i,
+    /\/OpenAction\b/i,
+    /\/AA\b/i,
+    /\/EmbeddedFiles\b/i,
+    /\/XFA\b/i,
+    /\/AcroForm\b[\s\S]{0,512}\/(?:RC|RV|XFA)\b/i,
+    /\/RichMedia\b/i,
+    /<!\s*(?:DOCTYPE|ENTITY)\b/i
+  ];
   const matches = patterns.filter((pattern) => pattern.test(text)).map((pattern) => pattern.source);
-  return matches.length ? { safe: false, reason: 'PDF_ACTIVE_CONTENT', matches } : { safe: true };
-}
 
+  // Inspect bounded FlateDecode compressed streams for hidden XFA / XML XXE (CVE-2025-66516 / CVE-2026-54078)
+  const streamRe = /stream\r?\n/g;
+  let m;
+  let inspectedStreams = 0;
+  while ((m = streamRe.exec(text)) !== null && inspectedStreams < 32) {
+    const start = m.index + m[0].length;
+    const endIdx = text.indexOf('endstream', start);
+    if (endIdx <= start || endIdx - start > 512 * 1024) continue;
+    inspectedStreams++;
+    const rawSlice = buffer.subarray(start, endIdx);
+    // Trim trailing CR/LF before endstream
+    let sliceEnd = rawSlice.length;
+    while (sliceEnd > 0 && (rawSlice[sliceEnd - 1] === 10 || rawSlice[sliceEnd - 1] === 13)) sliceEnd--;
+    const candidate = rawSlice.subarray(0, sliceEnd);
+    let decompressed = null;
+    try { decompressed = inflateSync(candidate, { maxOutputLength: 512 * 1024 }); } catch {
+      try { decompressed = inflateRawSync(candidate, { maxOutputLength: 512 * 1024 }); } catch {}
+    }
+    const streamText = (decompressed || candidate).toString('latin1');
+    if (/<\s*xdp:xdp\b|<!\s*(?:DOCTYPE|ENTITY)\b|\/XFA\b|\/JavaScript\b/i.test(streamText)) {
+      matches.push('COMPRESSED_STREAM_XFA_OR_XXE');
+      break;
+    }
+  }
+
+  return matches.length ? { safe: false, reason: 'PDF_ACTIVE_CONTENT', matches: [...new Set(matches)] } : { safe: true };
+}
 export function inspectOfficeArchive(input, options = {}) {
   const result = inspectZipBuffer(input, options);
   if (!result.safe) return result;

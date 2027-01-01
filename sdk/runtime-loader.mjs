@@ -12,7 +12,14 @@ const GUARDED_BUILTINS = new Set([
   'node:tls',
   'tls',
   'node:dns',
-  'dns'
+  'dns',
+  'node:fs',
+  'fs',
+  'node:fs/promises',
+  'fs/promises',
+  'node:vm',
+  'vm',
+  'undici'
 ]);
 
 export async function resolve(specifier, context, nextResolve) {

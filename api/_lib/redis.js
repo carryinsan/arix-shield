@@ -1,3 +1,5 @@
+import { appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { randomUUID, createHash, createHmac, randomBytes } from 'node:crypto';
 import { createTenantDek, derivePurposeKey, encryptTenantData, decryptTenantData, wrapTenantDek, unwrapTenantDek } from './kms.js';
 import { runWithCircuit } from './circuit-breaker.js';
@@ -6,6 +8,67 @@ const localStore = globalThis.__ARIXSHIELD_LOCAL_REDIS__ ??= new Map();
 const localAuditChains = globalThis.__ARIX_AUDIT_LOCAL_CHAINS__ ??= new Map();
 const localAuditQueues = globalThis.__ARIX_AUDIT_LOCAL_QUEUES__ ??= new Map();
 let warned = false;
+
+const walState = globalThis.__ARIX_LOCAL_WAL_STATE__ ??= { loadedPath: null };
+
+function normalizeStateServerUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > 2048 || raw !== raw.trim() || /[\u0000-\u0020\u007f]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    const isLoopback = ['127.0.0.1', 'localhost', '::1'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+function replicatedStateEndpoint() {
+  const base = normalizeStateServerUrl(process.env.ARIX_STATE_SERVER_URL);
+  if (!base) return null;
+  const token = String(process.env.ARIX_STATE_SERVER_TOKEN || '');
+  return { base, token };
+}
+
+function standaloneWalPath() {
+  const file = String(process.env.ARIX_LOCAL_STATE_FILE || '').trim();
+  if (file) return file;
+  return null;
+}
+
+function hydrateLocalWalIfNeeded() {
+  const file = standaloneWalPath();
+  if (!file || walState.loadedPath === file) return;
+  walState.loadedPath = file;
+  if (!existsSync(file)) return;
+  try {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    for (const line of lines) {
+      const entry = JSON.parse(line);
+      if (Array.isArray(entry?.parts) && entry.parts.length) {
+        try { localCommand(entry.parts); } catch {}
+      }
+    }
+  } catch { /* Corrupt trailing WAL line ignored on recovery. */ }
+}
+
+function appendLocalWal(parts) {
+  const file = standaloneWalPath();
+  if (!file) return;
+  const op = String(parts[0] || '').toUpperCase();
+  if (['GET', 'MGET', 'SMEMBERS', 'SISMEMBER', 'LRANGE', 'LLEN', 'SCARD', 'ZRANGE', 'ZCARD', 'TTL', 'PTTL', 'EXISTS'].includes(op)) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, JSON.stringify({ ts: Date.now(), parts }) + '\n', 'utf8');
+  } catch {}
+}
+
+export function getActiveStateBackendMode() {
+  if (replicatedStateEndpoint()) return 'replicated-state-server';
+  if (redisEndpoint()) return 'upstash-redis';
+  if (standaloneWalPath()) return 'standalone-wal';
+  if (process.env.ARIX_STANDALONE_MODE === 'true') return 'standalone-memory';
+  return 'local-ephemeral';
+}
+
 
 export function normalizeRedisRestUrl(raw) {
   if (typeof raw !== 'string' || raw.length > 2048 || raw !== raw.trim() || /[\u0000-\u0020\u007f]/.test(raw)) return null;
@@ -40,7 +103,7 @@ function redisConfigured() {
   }
   return false;
 }
-function localModeAllowed() { return process.env.NODE_ENV !== 'production'; }
+function localModeAllowed() { return process.env.NODE_ENV !== 'production' || process.env.ARIX_STANDALONE_MODE === 'true' || Boolean(standaloneWalPath()); }
 function warnFallback() {
   if (!warned) { warned = true; console.warn('[ArixShield] Upstash Redis is not configured. Using an ephemeral in-memory store for local preview only; data is not shared between serverless instances and will be lost on restart.'); }
 }
@@ -57,10 +120,30 @@ function setLocal(key, type, value, ttlSeconds = null) {
 
 async function command(parts) {
   if (!Array.isArray(parts) || !parts.length) throw new TypeError('Redis command must be a non-empty array.');
+  const stateServer = replicatedStateEndpoint();
+  if (stateServer) {
+    const response = await fetch(`${stateServer.base}/command`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(stateServer.token ? { Authorization: `Bearer ${stateServer.token}` } : {})
+      },
+      body: JSON.stringify({ parts }),
+      signal: AbortSignal.timeout(redisTimeoutMs())
+    });
+    if (!response.ok) throw new Error(`ArixShield state server request failed (${response.status}).`);
+    const payload = await response.json().catch(() => null);
+    if (payload && Object.hasOwn(payload, 'error')) throw new Error(`ArixShield state server error: ${String(payload.error).slice(0, 240)}`);
+    return payload?.result;
+  }
   if (!redisConfigured()) {
     if (process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_TOKEN) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
     if (!localModeAllowed()) throw new Error('ArixShield requires UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in production.');
-    warnFallback(); return localCommand(parts);
+    hydrateLocalWalIfNeeded();
+    if (!standaloneWalPath() && process.env.ARIX_STANDALONE_MODE !== 'true') warnFallback();
+    const res = localCommand(parts);
+    appendLocalWal(parts);
+    return res;
   }
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
@@ -97,9 +180,15 @@ async function command(parts) {
 
 export async function multiExec(commands) {
   if (!Array.isArray(commands) || !commands.length) return [];
+  if (replicatedStateEndpoint()) {
+    const out = [];
+    for (const parts of commands) out.push(await command(parts));
+    return out;
+  }
   if (!redisConfigured()) {
+    hydrateLocalWalIfNeeded();
     if (!localModeAllowed()) throw new Error('ArixShield requires Upstash Redis in production.');
-    warnFallback();
+    if (!standaloneWalPath() && process.env.ARIX_STANDALONE_MODE !== 'true') warnFallback();
     const backups = new Map();
     for (const parts of commands) {
       const k = String(parts[1] ?? '');
@@ -110,7 +199,10 @@ export async function multiExec(commands) {
     }
     try {
       const results = [];
-      for (const parts of commands) results.push(await localCommand(parts));
+      for (const parts of commands) {
+        results.push(await localCommand(parts));
+        appendLocalWal(parts);
+      }
       return results;
     } catch (err) {
       for (const [k, prev] of backups.entries()) {
@@ -150,9 +242,21 @@ export async function multiExec(commands) {
 
 async function pipeline(commands) {
   if (!Array.isArray(commands) || !commands.length) return [];
+  if (replicatedStateEndpoint()) {
+    const out = [];
+    for (const parts of commands) out.push(await command(parts));
+    return out;
+  }
   if (!redisConfigured()) {
+    hydrateLocalWalIfNeeded();
     if (!localModeAllowed()) throw new Error('ArixShield requires Upstash Redis in production.');
-    warnFallback(); const results = []; for (const parts of commands) results.push(await localCommand(parts)); return results;
+    if (!standaloneWalPath() && process.env.ARIX_STANDALONE_MODE !== 'true') warnFallback();
+    const results = [];
+    for (const parts of commands) {
+      results.push(await localCommand(parts));
+      appendLocalWal(parts);
+    }
+    return results;
   }
   const endpoint = redisEndpoint();
   if (!endpoint) throw new Error('Invalid Upstash Redis configuration: use a credential-free HTTPS REST root URL and a valid token.');
@@ -1324,4 +1428,148 @@ export async function commitAuditRatchetAtomic(headKey, expectedRaw, nextHeadRaw
     String(Math.max(0, Math.floor(Number(recordTtlSec) || 0)))
   ]);
   return Number(result) === 1;
+}
+
+
+/**
+ * Self-contained Embedded Local WAL + Optional Peer-Replicated State Engine.
+ * Zero external SaaS keys required. Provides atomic Lua-equivalent CAS,
+ * sliding-window quotas, and single-use replay-nonce consumption.
+ */
+export function createEmbeddedStateEngine({
+  walFile = process.env.ARIX_LOCAL_STATE_FILE || null,
+  peerUrls = [],
+  peerSecret = process.env.ARIX_MASTER_SECRET || '',
+  now = () => Date.now()
+} = {}) {
+  const store = new Map();
+  const windows = new Map();
+  let walSeq = 0;
+
+  function applyOp(op) {
+    const ts = op.ts || now();
+    if (op.type === 'SET') {
+      const expiresAt = Number.isFinite(op.ttlMs) && op.ttlMs > 0 ? ts + op.ttlMs : null;
+      store.set(op.key, { value: op.value, expiresAt, version: (store.get(op.key)?.version || 0) + 1 });
+    } else if (op.type === 'DEL') {
+      store.delete(op.key);
+    }
+  }
+
+  if (walFile && existsSync(walFile)) {
+    try {
+      for (const line of readFileSync(walFile, 'utf8').split(/\r?\n/).filter(Boolean)) {
+        const op = JSON.parse(line);
+        if (op && typeof op.type === 'string') {
+          applyOp(op);
+          walSeq = Math.max(walSeq, Number(op.seq) || walSeq + 1);
+        }
+      }
+    } catch {}
+  }
+
+  function persistOp(op) {
+    walSeq += 1;
+    const record = { seq: walSeq, ts: now(), ...op };
+    if (walFile) {
+      try {
+        mkdirSync(dirname(walFile), { recursive: true });
+        appendFileSync(walFile, JSON.stringify(record) + '\n', 'utf8');
+      } catch {}
+    }
+    if (Array.isArray(peerUrls) && peerUrls.length && peerSecret) {
+      const body = JSON.stringify(record);
+      const sig = createHmac('sha256', peerSecret).update(body).digest('hex');
+      for (const peer of peerUrls) {
+        try {
+          fetch(`${String(peer).replace(/\/$/, '')}/replicate`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-arix-peer-sig': sig },
+            body,
+            signal: AbortSignal.timeout(1500)
+          }).catch(() => {});
+        } catch {}
+      }
+    }
+    return record;
+  }
+
+  function readLive(key) {
+    const entry = store.get(String(key));
+    if (!entry) return null;
+    if (entry.expiresAt && entry.expiresAt <= now()) {
+      store.delete(String(key));
+      return null;
+    }
+    return entry;
+  }
+
+  return Object.freeze({
+    mode: peerUrls.length ? 'embedded-wal-replicated' : (walFile ? 'embedded-wal' : 'embedded-memory'),
+    get(key) {
+      const entry = readLive(key);
+      return entry ? entry.value : null;
+    },
+    set(key, value, { ttlMs = null } = {}) {
+      const k = String(key);
+      const op = { type: 'SET', key: k, value, ttlMs };
+      applyOp(op);
+      persistOp(op);
+      return true;
+    },
+    del(key) {
+      const k = String(key);
+      const existed = readLive(k) !== null;
+      const op = { type: 'DEL', key: k };
+      applyOp(op);
+      persistOp(op);
+      return existed;
+    },
+    /** Atomic Lua-equivalent Compare-And-Swap */
+    compareAndSwap(key, expectedValue, nextValue, { ttlMs = null } = {}) {
+      const k = String(key);
+      const current = readLive(k);
+      const curVal = current ? current.value : null;
+      if (curVal !== expectedValue) {
+        return Object.freeze({ swapped: false, currentValue: curVal });
+      }
+      const op = { type: 'SET', key: k, value: nextValue, ttlMs };
+      applyOp(op);
+      persistOp(op);
+      return Object.freeze({ swapped: true, currentValue: nextValue, version: store.get(k)?.version || 1 });
+    },
+    /** Atomic single-use replay-nonce consumption (SET NX PX) */
+    consumeReplayNonce(nonce, { ttlMs = 300_000, namespace = 'nonce' } = {}) {
+      const k = `${namespace}:${String(nonce)}`;
+      if (readLive(k) !== null) return false;
+      const op = { type: 'SET', key: k, value: '1', ttlMs };
+      applyOp(op);
+      persistOp(op);
+      return true;
+    },
+    /** Atomic sliding-window quota check */
+    checkSlidingWindowQuota(key, { limit = 60, windowMs = 60_000, weight = 1 } = {}) {
+      const k = String(key);
+      const ts = now();
+      const cutoff = ts - windowMs;
+      let events = windows.get(k);
+      if (!events) { events = []; windows.set(k, events); }
+      while (events.length && events[0].ts <= cutoff) events.shift();
+      const used = events.reduce((acc, e) => acc + e.w, 0);
+      const w = Math.max(1, Number(weight) || 1);
+      if (used + w > limit) {
+        return Object.freeze({ allowed: false, used, remaining: Math.max(0, limit - used), limit, resetMs: events.length ? Math.max(0, events[0].ts + windowMs - ts) : windowMs });
+      }
+      events.push({ ts, w });
+      return Object.freeze({ allowed: true, used: used + w, remaining: Math.max(0, limit - used - w), limit, resetMs: windowMs });
+    },
+    getSeq() { return walSeq; },
+    size() { return store.size; }
+  });
+}
+
+export async function consumeReplayNonce(nonce, ttlSeconds = 300, namespace = 'arix:replay') {
+  const key = `${namespace}:${String(nonce)}`;
+  const res = await setString(key, '1', ttlSeconds, true);
+  return res === 'OK' || res === true;
 }

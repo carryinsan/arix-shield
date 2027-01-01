@@ -85,7 +85,82 @@ function hasNestedWrite(value, depth = 0) {
   return false;
 }
 
+const SENSITIVE_ORM_FIELD_RE = /(?:^|_)(?:password|passwd|passwordhash|pwd|secret|totp|apikey|api_key|token|accesstoken|refreshtoken|privatekey|recoverycode|salt|ssn|creditcard)(?:$|_)/i;
+const DJANGO_RELATION_TRAVERSAL_RE = /^[A-Za-z0-9_]+__[A-Za-z0-9_]+(?:__[A-Za-z0-9_]+)*$/;
+const PRISMA_SCALAR_OPERATORS = new Set(['equals', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte', 'contains', 'startsWith', 'endsWith', 'mode', 'not', 'search']);
+const PRISMA_LOGICAL_OPERATORS = new Set(['AND', 'OR', 'NOT']);
+const PRISMA_RELATION_QUANTIFIERS = new Set(['some', 'every', 'none', 'is', 'isNot']);
+
+export function assertSafeOrmFilter(where, {
+  allowedRelations = [],
+  allowedFields = null,
+  maxDepth = 4
+} = {}, depth = 0, path = '$') {
+  if (!where || typeof where !== 'object') return true;
+  if (depth > maxDepth) {
+    throw Object.assign(new Error(`ARIX_ORM_FILTER_DEPTH_EXCEEDED: relational filter depth exceeds ${maxDepth} at ${path}.`), { code: 'ARIX_ORM_FILTER_DEPTH_EXCEEDED' });
+  }
+  if (Array.isArray(where)) {
+    for (let i = 0; i < where.length; i++) {
+      assertSafeOrmFilter(where[i], { allowedRelations, allowedFields, maxDepth }, depth + 1, `${path}[${i}]`);
+    }
+    return true;
+  }
+  const relAllow = new Set((Array.isArray(allowedRelations) ? allowedRelations : []).map(String));
+  const fieldAllow = Array.isArray(allowedFields) ? new Set(allowedFields.map(String)) : null;
+  for (const [key, value] of Object.entries(where)) {
+    if (DJANGO_RELATION_TRAVERSAL_RE.test(key)) {
+      const segments = key.split('__').filter(Boolean);
+      const rootRel = segments[0];
+      if (!relAllow.has(rootRel) || segments.some((seg) => SENSITIVE_ORM_FIELD_RE.test(seg))) {
+        throw Object.assign(
+          new Error(`ARIX_ORM_RELATIONAL_FILTER_BLOCKED: disallowed relational filter path '${key}'.`),
+          { code: 'ARIX_ORM_RELATIONAL_FILTER_BLOCKED', filterKey: key }
+        );
+      }
+    }
+    if (SENSITIVE_ORM_FIELD_RE.test(key)) {
+      throw Object.assign(
+        new Error(`ARIX_ORM_SENSITIVE_FIELD_FILTER_BLOCKED: filtering on sensitive field '${key}' is forbidden.`),
+        { code: 'ARIX_ORM_SENSITIVE_FIELD_FILTER_BLOCKED', filterKey: key }
+      );
+    }
+    if (PRISMA_LOGICAL_OPERATORS.has(key)) {
+      assertSafeOrmFilter(value, { allowedRelations, allowedFields, maxDepth }, depth + 1, `${path}.${key}`);
+      continue;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
+      const childKeys = Object.keys(value);
+      const isScalarFilterObj = childKeys.length > 0 && childKeys.every((ck) => PRISMA_SCALAR_OPERATORS.has(ck));
+      if (!isScalarFilterObj) {
+        if (!PRISMA_RELATION_QUANTIFIERS.has(key) && !relAllow.has(key)) {
+          throw Object.assign(
+            new Error(`ARIX_ORM_RELATIONAL_FILTER_BLOCKED: nested relational filter on '${key}' is not allowlisted.`),
+            { code: 'ARIX_ORM_RELATIONAL_FILTER_BLOCKED', relation: key }
+          );
+        }
+        assertSafeOrmFilter(value, { allowedRelations, allowedFields: null, maxDepth }, depth + 1, `${path}.${key}`);
+        continue;
+      }
+    }
+    if (depth === 0 && fieldAllow && !fieldAllow.has(key) && !relAllow.has(key)) {
+      throw Object.assign(
+        new Error(`ARIX_ORM_FIELD_NOT_ALLOWLISTED: filter field '${key}' is not in the model allowlist.`),
+        { code: 'ARIX_ORM_FIELD_NOT_ALLOWLISTED', filterKey: key }
+      );
+    }
+  }
+  return true;
+}
+
 function scopedWhere(where, context, policy) {
+  if (where && typeof where === 'object' && !Array.isArray(where)) {
+    assertSafeOrmFilter(where, {
+      allowedRelations: policy.allowedRelations || [],
+      allowedFields: policy.allowedFilterFields || null,
+      maxDepth: policy.maxFilterDepth || 4
+    });
+  }
   const result = { ...(where && typeof where === 'object' && !Array.isArray(where) ? where : {}) };
   for (const [field, expected] of [[policy.tenantField, context.tenantId], [policy.ownerField, context.userId]]) {
     if (Object.prototype.hasOwnProperty.call(result, field) && String(result[field]) !== expected) {
@@ -122,7 +197,7 @@ function protectDelegate(delegate, model, options) {
         const tenantField = String(policy.tenantField || options.tenantField || 'tenantId');
         const ownerField = String(policy.ownerField || options.ownerField || 'ownerId');
         if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(tenantField) || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(ownerField) || tenantField === ownerField) throw new Error(`Invalid scope fields for Prisma model ${model}.`);
-        const scope = { tenantField, ownerField };
+        const scope = { tenantField, ownerField, allowedRelations: policy.allowedRelations || options.allowedRelations || [], allowedFilterFields: policy.allowedFilterFields || null, maxFilterDepth: policy.maxFilterDepth || 4 };
         if (!READ_OPS.has(property) && !WHERE_WRITE_OPS.has(property) && !['create', 'createMany', 'upsert'].includes(property)) {
           throw Object.assign(new Error(`ARIX_UNSUPPORTED_DB_OPERATION: Prisma ${model}.${property} is not covered by the scope adapter.`), { code: 'ARIX_UNSUPPORTED_DB_OPERATION' });
         }

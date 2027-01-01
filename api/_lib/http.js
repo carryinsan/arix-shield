@@ -181,3 +181,114 @@ export function normalizeOrigin(value) {
     return url.origin;
   } catch { return null; }
 }
+
+/**
+ * Builds a W3C Trusted Types + nonce script-src Content-Security-Policy header
+ * (cross-browser Baseline since Feb 2026) with SRI enforcement.
+ */
+export function buildTrustedTypesCsp({
+  nonce = '',
+  scriptSrc = ["'self'"],
+  connectSrc = ["'self'"],
+  reportUri = '/api/csp-report',
+  requireSriForScript = true
+} = {}) {
+  const safeNonce = String(nonce || '').replace(/[^A-Za-z0-9+/_=-]/g, '').slice(0, 128);
+  const scripts = [...(Array.isArray(scriptSrc) ? scriptSrc : ["'self'"])];
+  if (safeNonce) scripts.push(`'nonce-${safeNonce}'`, "'strict-dynamic'");
+  const connects = Array.isArray(connectSrc) && connectSrc.length ? connectSrc : ["'self'"];
+  const directives = [
+    "default-src 'self'",
+    `script-src ${scripts.join(' ')}`,
+    `connect-src ${connects.join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    "require-trusted-types-for 'script'",
+    "trusted-types arix-default"
+  ];
+  if (requireSriForScript) directives.push("require-sri-for script");
+  if (reportUri && /^\/[a-zA-Z0-9/_-]+$/.test(reportUri)) directives.push(`report-uri ${reportUri}`);
+  return directives.join('; ');
+}
+
+export function applyBrowserIsolationHeaders(res, { authenticated = false } = {}) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (authenticated) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
+}
+
+export function applyDynamicSecurityHeaders(res, { nonce = '', trustedTypes = true, reportUri = '/api/csp-report', isolation = true, authenticated = true } = {}) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  res.setHeader('Cache-Control', authenticated ? 'private, no-store' : 'no-store, private');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (isolation) {
+    applyBrowserIsolationHeaders(res, { authenticated });
+  }
+  if (trustedTypes) {
+    res.setHeader('Content-Security-Policy', buildTrustedTypesCsp({ nonce, reportUri }));
+  }
+}
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * Structurally kills CSRF and XS-Leaks on state-changing routes using Fetch Metadata.
+ */
+export function enforceSecFetchSite(req, { allowedOrigins = [], allowSameSite = false } = {}) {
+  const method = String(req?.method || 'GET').toUpperCase();
+  if (!STATE_CHANGING_METHODS.has(method)) {
+    return { allowed: true, reason: 'SAFE_METHOD' };
+  }
+  const secFetchSite = String(req?.headers?.['sec-fetch-site'] || '').trim().toLowerCase();
+  if (!secFetchSite) {
+    return { allowed: true, reason: 'HEADER_ABSENT' };
+  }
+  if (secFetchSite === 'same-origin' || secFetchSite === 'none') {
+    return { allowed: true, reason: secFetchSite.toUpperCase() };
+  }
+  if (allowSameSite && secFetchSite === 'same-site') {
+    return { allowed: true, reason: 'SAME_SITE_ALLOWED' };
+  }
+  const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin && Array.isArray(allowedOrigins) && allowedOrigins.includes(origin)) {
+    return { allowed: true, reason: 'EXPLICIT_ALLOWED_ORIGIN' };
+  }
+  return {
+    allowed: false,
+    status: 403,
+    code: 'SEC_FETCH_SITE_CROSS_SITE_BLOCKED',
+    reason: `Cross-site ${method} blocked by Sec-Fetch-Site: ${secFetchSite}`
+  };
+}
+
+/**
+ * HTTP/3 / TLS 1.3 0-RTT Early-Data replay gate (RFC 8470).
+ * Rejects Early-Data: 1 on non-idempotent or authenticated requests with 425 Too Early.
+ */
+export function checkEarlyDataReplay(req, { authenticated = false } = {}) {
+  const earlyData = String(req?.headers?.['early-data'] || '').trim();
+  if (earlyData !== '1') {
+    return { allowed: true, earlyData: false };
+  }
+  const method = String(req?.method || 'GET').toUpperCase();
+  const hasAuth = authenticated
+    || Boolean(req?.headers?.authorization)
+    || Boolean(req?.headers?.cookie)
+    || Boolean(req?.headers?.['x-arix-pop'])
+    || Boolean(req?.headers?.['x-arix-server-key']);
+  if (STATE_CHANGING_METHODS.has(method) || hasAuth) {
+    return {
+      allowed: false,
+      earlyData: true,
+      status: 425,
+      code: 'EARLY_DATA_0RTT_REJECTED',
+      error: 'Too Early: 0-RTT Early-Data is not permitted on mutating or authenticated requests.'
+    };
+  }
+  return { allowed: true, earlyData: true };
+}

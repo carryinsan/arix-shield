@@ -109,6 +109,19 @@ export async function banActorForHoneypot(projectId, actorId, _ip = '', duration
       if (Number(distinctBannedActors) >= 3) await incrementWithExpiry(`arix:risk:subnet:${projectId}:${subnetHash}`, 600, 15);
     }
   }
+  const bannedIp = String(_ip || '').trim() || (identity.startsWith('ip:') ? identity.slice(3).trim() : '');
+  if (bannedIp && bannedIp !== 'unknown') {
+    await setAdd(`arix:snap:banned-ips:${projectId}`, bannedIp.slice(0, 64), Math.ceil(boundedDuration / 1000)).catch(() => {});
+    // Update warm worker Bloom snapshot in-memory if already loaded so 0% FN holds immediately
+    const snapCache = globalThis.__ARIX_GOD_SNAPSHOT_CACHE__;
+    if (snapCache && snapCache.has(projectId)) {
+      const entry = snapCache.get(projectId);
+      if (entry?.bloom) {
+        entry.bloom.add(bannedIp);
+        entry.snapshot.bloomB64 = entry.bloom.toBase64();
+      }
+    }
+  }
   return { actorHash, until, scope: actorHash ? 'actor' : 'none' };
 }
 

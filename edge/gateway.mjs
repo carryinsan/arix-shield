@@ -1,8 +1,16 @@
-import { createWebSocketSseGuard } from '../api/_lib/surface-guards.js';
+import { createHash } from 'node:crypto';
+import { isUntrustedInternalHeader, inspectRscFlightPayload, hasWebCacheDeceptionDelimiter } from '../api/_lib/waf-engine.js';
+import { createDrrScheduler } from '../api/_lib/drr-scheduler.js';
+import { createPolymorphicCanaryEngine, createShadowTwinRouter, createMarkovTarpit, generateDecoySurface } from '../api/_lib/perimeter-layers.js';
+import { inspectLinuxHardeningStatus } from '../api/_lib/host-attestation.js';
+import { createRuntimeGuard } from '../api/_lib/runtime-guard.js';
+import { createWebSocketSseGuard, createGrpcGuard } from '../api/_lib/surface-guards.js';
+import { checkEarlyDataReplay, enforceSecFetchSite } from '../api/_lib/http.js';
 import { validateInboundContentEncoding } from '../api/_lib/runtime-membrane.js';
-import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature, createHttp2ResetGuard, scoreTlsUserAgentMismatch } from '../api/_lib/error-surface.js';
+import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature, createHttp2ResetGuard, createQpackFieldSectionGuard, scoreTlsUserAgentMismatch } from '../api/_lib/error-surface.js';
 import http from 'node:http';
 import https from 'node:https';
+import http2 from 'node:http2';
 import tls from 'node:tls';
 import { readFile } from 'node:fs/promises';
 import { createPrivateKey, randomBytes } from 'node:crypto';
@@ -25,17 +33,79 @@ const FORWARDED_HEADERS = new Set([
   'x-forwarded-proto', 'x-real-ip', 'x-client-ip'
 ]);
 
+/**
+ * Computes a local FoxIO JA4-format TLS fingerprint from socket/ClientHello
+ * metadata (protocol, TLS version, SNI flag, cipher/extension counts, ALPN,
+ * and truncated SHA-256 of sorted cipher/extension lists). Zero external calls.
+ */
+export function computeJa4FromTls({
+  protocol = 't',
+  tlsVersion = '',
+  sni = '',
+  ciphers = [],
+  extensions = [],
+  alpn = ''
+} = {}) {
+  const proto = protocol === 'q' ? 'q' : 't';
+  const verMap = { 'TLSv1.3': '13', 'TLSv1.2': '12', 'TLSv1.1': '11', 'TLSv1': '10', 'TLSv1.0': '10' };
+  const ver = verMap[String(tlsVersion || '')] || '00';
+  const sniFlag = sni && !isIP(String(sni)) ? 'd' : 'i';
+  const cipherList = (Array.isArray(ciphers) ? ciphers : []).map((c) => String(c).toLowerCase()).sort();
+  const extList = (Array.isArray(extensions) ? extensions : []).map((e) => String(e).toLowerCase()).sort();
+  const cCount = String(Math.min(99, cipherList.length)).padStart(2, '0');
+  const eCount = String(Math.min(99, extList.length)).padStart(2, '0');
+  const alpnStr = String(alpn || '');
+  const alpnCode = alpnStr.length >= 2 ? `${alpnStr[0]}${alpnStr[alpnStr.length - 1]}` : '00';
+  const cHash = cipherList.length ? createHash('sha256').update(cipherList.join(',')).digest('hex').slice(0, 12) : '000000000000';
+  const eHash = extList.length ? createHash('sha256').update(extList.join(',')).digest('hex').slice(0, 12) : '000000000000';
+  return `${proto}${ver}${sniFlag}${cCount}${eCount}${alpnCode}_${cHash}_${eHash}`;
+}
+
+/**
+ * Computes a local FoxIO JA4H-format HTTP client fingerprint from method,
+ * HTTP version, cookie/referer presence, ordered header names, and Accept-Language.
+ */
+export function computeJa4H(req) {
+  const method = String(req?.method || 'GET').toLowerCase().slice(0, 2).padEnd(2, 'x');
+  const version = String(req?.httpVersion || '1.1').replace('.', '').slice(0, 2).padEnd(2, '0');
+  const headers = req?.headers || {};
+  const hasCookie = headers.cookie ? 'c' : 'n';
+  const hasReferer = headers.referer ? 'r' : 'n';
+  const rawNames = Array.isArray(req?.rawHeaders)
+    ? req.rawHeaders.filter((_, idx) => idx % 2 === 0).map((n) => String(n).toLowerCase())
+    : Object.keys(headers).map((n) => n.toLowerCase());
+  const filteredNames = rawNames.filter((n) => n !== 'cookie' && n !== 'referer');
+  const hCount = String(Math.min(99, filteredNames.length)).padStart(2, '0');
+  const langRaw = String(headers['accept-language'] || '').split(',')[0].replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const lang = (langRaw || '0000').slice(0, 4).padEnd(4, '0');
+  const headerHash = filteredNames.length
+    ? createHash('sha256').update(filteredNames.join(',')).digest('hex').slice(0, 12)
+    : '000000000000';
+  const cookieNames = String(headers.cookie || '').split(';').map((p) => p.split('=')[0].trim()).filter(Boolean).sort();
+  const cookieHash = cookieNames.length
+    ? createHash('sha256').update(cookieNames.join(',')).digest('hex').slice(0, 12)
+    : '000000000000';
+  return `${method}${version}${hasCookie}${hasReferer}${hCount}${lang}_${headerHash}_${cookieHash}`;
+}
+
+
 function json(res, status, value, extra = {}) {
   if (res.headersSent || res.destroyed || res.writableEnded) return;
   const body = Buffer.from(JSON.stringify(value));
-  res.writeHead(status, {
+  const isH2 = Boolean(res.stream && res.stream.session);
+  const headers = {
     'content-type': 'application/json; charset=utf-8',
     'content-length': String(body.length),
-    'cache-control': 'no-store',
+    'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
-    connection: 'close',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-embedder-policy': 'require-corp',
+    'cross-origin-resource-policy': 'same-origin',
+    ...(isH2 ? {} : { connection: 'close' }),
     ...extra
-  });
+  };
+  if (isH2) delete headers.connection;
+  res.writeHead(status, headers);
   res.end(body);
 }
 
@@ -66,12 +136,12 @@ function trustedClientIp(req, trustedProxyCidrs, clientIpHeader) {
   return isIP(candidate) ? candidate : null;
 }
 
-function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength, tlsRiskWeight = 0) {
+function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength, tlsRiskWeight = 0, ja4 = '', ja4h = '') {
   const connectionTokens = new Set(String(req.headers.connection || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean));
   const headers = Object.create(null);
   for (const [rawName, rawValue] of Object.entries(req.headers)) {
     const name = rawName.toLowerCase();
-    if (HOP_BY_HOP.has(name) || connectionTokens.has(name) || FORWARDED_HEADERS.has(name) || name.startsWith('x-forwarded-') || name.startsWith('x-vercel-') || name.startsWith('x-arix-')) continue;
+    if (name.startsWith(':') || HOP_BY_HOP.has(name) || connectionTokens.has(name) || FORWARDED_HEADERS.has(name) || name.startsWith('x-forwarded-') || name.startsWith('x-vercel-') || name.startsWith('x-arix-') || isUntrustedInternalHeader(name)) continue;
     if (name === 'host' || name === 'content-length') continue;
     if (rawValue === undefined) continue;
     headers[name] = rawValue;
@@ -81,6 +151,8 @@ function sanitizeHeaders(req, upstream, clientIp, proof, bodyLength, tlsRiskWeig
   headers['x-arix-client-ip'] = clientIp;
   headers['x-arix-origin-proof'] = proof;
   if (tlsRiskWeight > 0) headers['x-arix-tls-risk'] = String(tlsRiskWeight);
+  if (ja4) headers['x-arix-ja4'] = String(ja4).slice(0, 128);
+  if (ja4h) headers['x-arix-ja4h'] = String(ja4h).slice(0, 128);
   headers['connection'] = 'close';
   return headers;
 }
@@ -155,17 +227,89 @@ function readBoundedBody(req, state, maxBodyBytes, maxBufferedBytes, timeoutMs) 
     req.once('end', onEnd);
     req.once('aborted', onAborted);
     req.once('error', onError);
-    timer = setTimeout(() => fail(Object.assign(new Error('Request body deadline exceeded.'), { status: 408, closeRequest: true })), timeoutMs);
+    timer = setTimeout(() => { try { req.socket?.destroy(); } catch {} fail(Object.assign(new Error('Request body deadline exceeded.'), { status: 408, closeRequest: true, destroySocket: true })); }, timeoutMs);
   });
 }
 
-function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, privateKey, timeoutMs, tlsRiskWeight = 0, scrubErrors = true }) {
+function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, privateKey, timeoutMs, tlsRiskWeight = 0, ja4 = '', ja4h = '', scrubErrors = true, enableTrustedTypesCsp = false, useHttp2Upstream = false, abortSignal = null }) {
   return new Promise((resolve) => {
     const requestTarget = req.url;
     const timestamp = Date.now();
     const nonce = randomBytes(16).toString('base64url');
     const proof = createOriginProof({ privateKey, timestamp, nonce, method: req.method, url: requestTarget, clientIp, body });
-    const headers = sanitizeHeaders(req, upstreamUrl, clientIp, proof, body.length, tlsRiskWeight);
+    const headers = sanitizeHeaders(req, upstreamUrl, clientIp, proof, body.length, tlsRiskWeight, ja4, ja4h);
+    if (useHttp2Upstream) {
+      return new Promise((resolveH2) => {
+        const h2Client = http2.connect(upstreamUrl.origin, {
+          ca: upstreamTls.ca,
+          cert: upstreamTls.cert,
+          key: upstreamTls.key,
+          rejectUnauthorized: true
+        });
+        let settledH2 = false;
+        const finishH2 = () => {
+          if (settledH2) return;
+          settledH2 = true;
+          try { h2Client.close(); } catch {}
+          resolveH2();
+        };
+        const h2Headers = {
+          ':method': req.method,
+          ':path': requestTarget,
+          ':authority': upstreamUrl.host,
+          ':scheme': upstreamUrl.protocol.replace(':', '')
+        };
+        for (const [k, v] of Object.entries(headers)) {
+          const lower = k.toLowerCase();
+          if (lower === 'host' || lower === 'connection' || lower === 'keep-alive' || lower === 'transfer-encoding' || lower === 'upgrade') continue;
+          h2Headers[lower] = v;
+        }
+        const h2Stream = h2Client.request(h2Headers);
+        const onAbort = () => {
+          try { h2Stream.close(http2.constants.NGHTTP2_CANCEL); } catch {}
+          try { h2Client.destroy(); } catch {}
+          finishH2();
+        };
+        if (abortSignal) {
+          if (abortSignal.aborted) { onAbort(); return; }
+          abortSignal.addEventListener('abort', onAbort, { once: true });
+        }
+        const h2Timer = setTimeout(onAbort, timeoutMs);
+        h2Client.once('error', () => { clearTimeout(h2Timer); json(res, 502, { error: 'Upstream HTTP/2 unavailable.' }); finishH2(); });
+        h2Stream.once('error', () => { clearTimeout(h2Timer); json(res, 502, { error: 'Upstream HTTP/2 stream failed.' }); finishH2(); });
+        h2Stream.once('response', (respHeaders) => {
+          const status = Number(respHeaders[':status']) || 502;
+          const outHeaders = Object.create(null);
+          for (const [k, v] of Object.entries(respHeaders)) {
+            if (k.startsWith(':') || HOP_BY_HOP.has(k.toLowerCase())) continue;
+            if (v !== undefined) outHeaders[k] = v;
+          }
+          stripFingerprintHeaders(outHeaders);
+          const chunks = [];
+          h2Stream.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          h2Stream.once('end', () => {
+            clearTimeout(h2Timer);
+            const rawBuf = Buffer.concat(chunks);
+            if (!res.headersSent && !res.destroyed) {
+              if (scrubErrors !== false && status >= 400) {
+                const scrubbed = scrubErrorResponse({ statusCode: status, bodyText: rawBuf.toString('utf8'), contentType: outHeaders['content-type'] || 'application/json' });
+                const finalBuf = scrubbed.scrubbed ? Buffer.from(scrubbed.bodyText, 'utf8') : rawBuf;
+                outHeaders['content-length'] = String(finalBuf.length);
+                res.writeHead(status, outHeaders);
+                res.end(finalBuf);
+              } else {
+                outHeaders['content-length'] = String(rawBuf.length);
+                res.writeHead(status, outHeaders);
+                res.end(rawBuf);
+              }
+            }
+            finishH2();
+          });
+        });
+        if (body.length) h2Stream.write(body);
+        h2Stream.end();
+      });
+    }
     const transport = upstreamUrl.protocol === 'https:' ? https : http;
     const requestOptions = {
       protocol: upstreamUrl.protocol,
@@ -199,8 +343,20 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
         if (value !== undefined) responseHeaders[name] = value;
       }
       stripFingerprintHeaders(responseHeaders);
+      const isStaticAsset = /\.(?:css|js|png|jpg|jpeg|webp|woff2|svg|ico)$/i.test(String(requestTarget || '').split('?')[0]);
+      if (!isStaticAsset && !responseHeaders['cache-control'] && !responseHeaders['Cache-Control']) {
+        responseHeaders['cache-control'] = 'no-store, private';
+      }
+      if (enableTrustedTypesCsp && String(responseHeaders['content-type'] || responseHeaders['Content-Type'] || '').toLowerCase().includes('text/html')) {
+        const existingCsp = String(responseHeaders['content-security-policy'] || responseHeaders['Content-Security-Policy'] || '');
+        if (!existingCsp.includes('require-trusted-types-for')) {
+          responseHeaders['content-security-policy'] = existingCsp
+            ? `${existingCsp}; require-trusted-types-for 'script'; trusted-types arix-default`
+            : "default-src 'self'; require-trusted-types-for 'script'; trusted-types arix-default";
+        }
+      }
       const upstreamStatus = proxyRes.statusCode || 502;
-      if (upstreamStatus >= 400 && upstreamStatus < 500) responseHeaders.connection = 'close';
+      if (upstreamStatus >= 400 && upstreamStatus < 500 && !res.stream) responseHeaders.connection = 'close';
       if (scrubErrors !== false && upstreamStatus >= 400) {
         const MAX_INSPECT_BYTES = 65536;
         const errChunks = [];
@@ -309,6 +465,11 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
     absoluteTimer = setTimeout(() => proxyReq.destroy(new Error('Upstream absolute deadline exceeded.')), timeoutMs);
     proxyReq.setTimeout(timeoutMs, () => proxyReq.destroy(new Error('Upstream idle timeout.')));
     proxyReq.once('error', () => { json(res, 502, { error: 'Upstream unavailable.' }); finish(); });
+    const onAbortSignal = () => { if (!res.writableEnded) proxyReq.destroy(new Error('Request aborted via AbortSignal.')); };
+    if (abortSignal) {
+      if (abortSignal.aborted) onAbortSignal();
+      else abortSignal.addEventListener('abort', onAbortSignal, { once: true });
+    }
     res.once('close', () => { if (!res.writableEnded) proxyReq.destroy(new Error('Downstream client disconnected.')); });
     if (body.length) proxyReq.write(body);
     proxyReq.end();
@@ -353,7 +514,20 @@ export function createEdgeGatewayServer({
   hideProductionSurface = true,
   scrubErrors = true,
   http2MaxResets = 50,
-  http2ResetWindowMs = 10_000
+  http2MaxServerResets = 25,
+  http2MaxContinuationFrames = 16,
+  http2MaxHeaderBytes = 16 * 1024,
+  http2MaxConcurrentStreams = 100,
+  http2ResetWindowMs = 10_000,
+  maxConcurrentTarpits = 32,
+  grpcMaxMessageBytes = 1024 * 1024,
+  grpcMaxMetadataHeaders = 40,
+  enableHttp2 = true,
+  useHttp2Upstream = false,
+  qpackMaxFieldSectionSize = 16 * 1024,
+  enableTrustedTypesCsp = false,
+  enableActiveDeception = false,
+  drrQuantum = 10
 } = {}) {
   const target = upstreamUrl instanceof URL ? upstreamUrl : new URL(String(upstreamUrl || ''));
   if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.hash || target.pathname !== '/' || target.search) throw new TypeError('EDGE_UPSTREAM_URL must be an HTTP(S) URL without credentials or a fragment.');
@@ -388,7 +562,15 @@ export function createEdgeGatewayServer({
     normalHeaders: boundedInteger(normalHeadersTimeoutMs, 10_000, 2000, 30_000),
     normalKeepAlive: boundedInteger(normalKeepAliveTimeoutMs, 5000, 1000, 30_000)
   };
-  const state = { activeRequests: 0, activeConnections: 0, bufferedBytes: 0, shedding: false };
+  const state = { activeRequests: 0, activeConnections: 0, bufferedBytes: 0, shedding: false, activeTarpits: 0 };
+  const grpcGuard = createGrpcGuard({ maxMessageBytes: grpcMaxMessageBytes, maxMetadataHeaders: grpcMaxMetadataHeaders });
+  const drrScheduler = createDrrScheduler({ quantum: boundedInteger(drrQuantum, 10, 1, 1000) });
+  const canaryEngine = createPolymorphicCanaryEngine();
+  const shadowTwin = createShadowTwinRouter();
+  const markovTarpit = createMarkovTarpit({ delayMs: 0 });
+  const runtimeGuard = createRuntimeGuard({ mode: 'enforce' });
+  const hostHardening = inspectLinuxHardeningStatus();
+  const qpackGuard = createQpackFieldSectionGuard({ maxFieldSectionSize: qpackMaxFieldSectionSize, maxHeaderCount: 100 });
   let server;
   const updateShedding = () => {
     if (!server) return;
@@ -408,7 +590,7 @@ export function createEdgeGatewayServer({
   };
   const serverOptions = { insecureHTTPParser: false, maxHeaderSize: 16 * 1024, requestTimeout: limits.requestTimeoutMs, headersTimeout: Math.min(limits.requestTimeoutMs, 10_000), keepAliveTimeout: 5_000, connectionsCheckingInterval: 3000 };
   const requestListener = async (req, res) => {
-    if (req.method === 'GET' && req.url === '/_arix_edge_health') return json(res, 200, { ok: true });
+    if (req.method === 'GET' && req.url === '/_arix_edge_health') return json(res, 200, { ok: true, http2Enabled: Boolean(listenerTls && enableHttp2), hostHardening: { hardened: hostHardening.hardened, platform: hostHardening.platform } });
     if (state.activeRequests >= limits.maxConcurrentRequests) return json(res, 503, { error: 'Gateway capacity exceeded.' }, { 'retry-after': '1' });
     state.activeRequests++;
     updateShedding();
@@ -417,7 +599,17 @@ export function createEdgeGatewayServer({
       if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method)) return json(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
       if (singletonHeaderViolations(req.rawHeaders)) return json(res, 400, { error: 'Ambiguous duplicate request header.' });
       if (req.headers['transfer-encoding'] && req.headers['content-length']) return json(res, 400, { error: 'Ambiguous request framing.' });
+      const qpackCheck = qpackGuard.inspectFieldSection({ headers: req.headers, trailers: req.trailers || {} });
+      if (!qpackCheck.allowed) return json(res, 431, { error: 'Request header/trailer field section exceeds QPACK/H2 limits.' });
       if (req.headers.expect) return json(res, 417, { error: 'Expectation requests are not supported.' });
+      const earlyDataCheck = checkEarlyDataReplay(req);
+      if (!earlyDataCheck.allowed) {
+        return json(res, 425, { error: earlyDataCheck.error, code: earlyDataCheck.code });
+      }
+      const secFetchCheck = enforceSecFetchSite(req);
+      if (!secFetchCheck.allowed) {
+        return json(res, 403, { error: 'Cross-site request rejected.', code: secFetchCheck.code });
+      }
       if (req.headers.upgrade) {
         const isWs = String(req.headers.upgrade).toLowerCase() === 'websocket';
         if (!isWs || process.env.ARIX_ALLOW_WEBSOCKETS !== 'true') {
@@ -442,8 +634,56 @@ export function createEdgeGatewayServer({
       if (!clientIp) return json(res, 400, { error: 'Trusted client address is unavailable.' });
       const body = await readBoundedBody(req, state, limits.maxBodyBytes, limits.maxBufferedBytes, limits.requestTimeoutMs);
       bodyBytes = body.length;
-      await forwardRequest({ req, res, upstreamUrl: target, upstreamTls, body, clientIp, privateKey: signingKey, timeoutMs: limits.upstreamTimeoutMs, tlsRiskWeight: tlsScore.riskWeight, scrubErrors });
+      if (String(req.headers['content-type'] || '').toLowerCase().startsWith('application/grpc')) {
+        const grpcCheck = grpcGuard.inspectRequest({ headers: req.headers, frameBuffer: body.length ? body : null, sessionId: clientIp });
+        if (!grpcCheck.allowed) return json(res, grpcCheck.status, { error: 'gRPC guard rejected request.', code: grpcCheck.code });
+      }
+      const rscResult = inspectRscFlightPayload({ headers: req.headers, rawBody: body, maxBytes: limits.maxBodyBytes });
+      if (!rscResult.allowed) return json(res, 403, { error: 'Invalid or unsafe RSC Flight payload.' });
+      const canaryCheck = canaryEngine.inspectForCanaryReplay(req.url + '\n' + JSON.stringify(req.headers) + '\n' + body.subarray(0, 4096).toString('utf8'), { currentSessionId: clientIp });
+      if (canaryCheck.hit) {
+        shadowTwin.engageTrap(clientIp, 'canary_token_hit');
+        if (state.activeTarpits >= maxConcurrentTarpits) {
+          return json(res, 403, { error: 'Forbidden', code: 'TARPIT_CONCURRENCY_CAP_REACHED' });
+        }
+        state.activeTarpits += 1;
+        try {
+          const tarpit = markovTarpit.generateResponse({ sessionId: clientIp, path: req.url, format: 'json', canaryToken: canaryCheck.token });
+          res.writeHead(tarpit.statusCode, {
+            'content-type': tarpit.contentType,
+            'cache-control': 'no-store, private',
+            'x-accel-buffering': 'no',
+            connection: 'close'
+          });
+          const buf = Buffer.from(tarpit.body, 'utf8');
+          const half = Math.max(1, Math.floor(buf.length / 2));
+          res.write(buf.subarray(0, half));
+          res.end(buf.subarray(half));
+        } finally {
+          state.activeTarpits = Math.max(0, state.activeTarpits - 1);
+        }
+        return;
+      }
+      const localJa4 = req.headers['x-vercel-ja4-digest'] || req.headers['x-ja4'] || computeJa4FromTls({
+        tlsVersion: typeof req.socket?.getProtocol === 'function' ? String(req.socket.getProtocol() || '') : '',
+        sni: req.socket?.servername || '',
+        ciphers: typeof req.socket?.getCipher === 'function' && req.socket.getCipher()?.name ? [req.socket.getCipher().name] : [],
+        alpn: req.socket?.alpnProtocol || ''
+      });
+      const localJa4H = computeJa4H(req);
+      const drrDecision = drrScheduler.schedule(clientIp, 1);
+      if (!drrDecision.allowed) return json(res, 429, { error: 'Per-tenant DRR scheduler capacity exceeded.' });
+      const reqAbort = new AbortController();
+      const abortUpstream = () => { if (!reqAbort.signal.aborted) reqAbort.abort(); };
+      req.once('aborted', abortUpstream);
+      res.once('close', () => { if (!res.writableEnded) abortUpstream(); });
+      if (req.stream && typeof req.stream.once === 'function') req.stream.once('aborted', abortUpstream);
+      await forwardRequest({ req, res, upstreamUrl: target, upstreamTls, body, clientIp, privateKey: signingKey, timeoutMs: limits.upstreamTimeoutMs, tlsRiskWeight: tlsScore.riskWeight, ja4: localJa4, ja4h: localJa4H, scrubErrors, enableTrustedTypesCsp, useHttp2Upstream: Boolean(useHttp2Upstream || process.env.EDGE_UPSTREAM_HTTP2 === 'true'), abortSignal: reqAbort.signal });
     } catch (error) {
+      if (error?.destroySocket) {
+        try { if (!req.socket?.destroyed) req.socket?.destroy(); } catch {}
+        return;
+      }
       if (error?.closeRequest && !res.headersSent) {
         res.shouldKeepAlive = false;
         res.once('finish', () => {
@@ -478,7 +718,18 @@ export function createEdgeGatewayServer({
     };
   }
   server = listenerTls
-    ? https.createServer({ ...serverOptions, ...baseTlsOptions }, requestListener)
+    ? (enableHttp2 !== false
+      ? http2.createSecureServer({
+          ...serverOptions,
+          ...baseTlsOptions,
+          allowHTTP1: true,
+          maxSessionMemory: 16,
+          settings: {
+            maxConcurrentStreams: http2MaxConcurrentStreams,
+            maxHeaderListSize: http2MaxHeaderBytes
+          }
+        }, requestListener)
+      : https.createServer({ ...serverOptions, ...baseTlsOptions }, requestListener))
     : http.createServer(serverOptions, requestListener);
   server.maxHeadersCount = 100;
   server.maxRequestsPerSocket = 100;
@@ -512,7 +763,9 @@ export function createEdgeGatewayServer({
   server.on('upgrade', async (req, socket, head) => {
     const allowWs = allowWebSockets === true || process.env.ARIX_ALLOW_WEBSOCKETS === 'true';
     const isWs = String(req.headers?.upgrade || '').toLowerCase() === 'websocket';
+    if (String(req.headers?.upgrade || '').toLowerCase() === 'h2c') return rejectUpgrade(socket, 400, 'Bad Request');
     if (!allowWs || !isWs) return rejectUpgrade(socket, 417, 'Expectation Failed');
+    if (Number(req.headers?.['content-length'] || 0) > 0 || req.headers?.['transfer-encoding']) return rejectUpgrade(socket, 400, 'Bad Request');
     if (singletonHeaderViolations(req.rawHeaders || [])) return rejectUpgrade(socket, 400, 'Bad Request');
     if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url)) {
       return rejectUpgrade(socket, 400, 'Bad Request');
@@ -590,14 +843,43 @@ export function createEdgeGatewayServer({
     });
   });
 
-  const http2ResetGuard = createHttp2ResetGuard({ maxResets: http2MaxResets, windowMs: http2ResetWindowMs });
+  const http2ResetGuard = createHttp2ResetGuard({
+    maxResets: http2MaxResets,
+    maxServerResets: http2MaxServerResets,
+    maxContinuationFrames: http2MaxContinuationFrames,
+    maxHeaderBytes: http2MaxHeaderBytes,
+    maxConcurrentStreams: http2MaxConcurrentStreams,
+    windowMs: http2ResetWindowMs
+  });
   server.arixHttp2ResetGuard = http2ResetGuard;
-  server.on('stream', (stream) => {
+  server.arixQpackGuard = qpackGuard;
+  server.arixWiredEngines = Object.freeze({ drrScheduler, canaryEngine, shadowTwin, markovTarpit, runtimeGuard, hostHardening, qpackGuard, http2ResetGuard, grpcGuard, maxConcurrentTarpits, http2Enabled: Boolean(listenerTls && enableHttp2 !== false) });
+  server.on('session', (session) => {
+    const connId = session?.socket ? `${session.socket.remoteAddress || ''}:${session.socket.remotePort || ''}` : `h2:${randomBytes(6).toString('hex')}`;
+    session.on('frameError', () => {
+      const decision = http2ResetGuard.recordStreamReset(connId, Date.now(), { initiator: 'server' });
+      if (decision.action === 'GOAWAY' && !session.destroyed) {
+        try { session.goaway(8); } catch {}
+      }
+    });
+    session.once('close', () => http2ResetGuard.release(connId));
+  });
+  server.on('stream', (stream, headers) => {
     const session = stream?.session;
     const connId = session?.socket ? `${session.socket.remoteAddress || ''}:${session.socket.remotePort || ''}` : 'h2';
+    const headerCheck = qpackGuard.inspectFieldSection({ headers: headers || {} });
+    if (!headerCheck.allowed) {
+      const decision = http2ResetGuard.recordStreamReset(connId, Date.now(), { initiator: 'server' });
+      try { stream.close(http2.constants.NGHTTP2_ENHANCE_YOUR_CALM); } catch {}
+      if (decision.action === 'GOAWAY' && session && !session.destroyed) {
+        try { session.goaway(8); } catch {}
+      }
+      return;
+    }
     stream.once('close', () => {
       if (stream.rstCode && stream.rstCode !== 0) {
-        const decision = http2ResetGuard.recordStreamReset(connId);
+        const initiator = stream.aborted ? 'client' : 'server';
+        const decision = http2ResetGuard.recordStreamReset(connId, Date.now(), { initiator });
         if (decision.action === 'GOAWAY' && session && !session.destroyed) {
           try { session.goaway(8); } catch {}
         }

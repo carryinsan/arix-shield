@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+const BUNDLED_CORPUS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'breach-corpus-100k.json');
 
 const MAGIC = 'ARIX-XOR16-V1';
 const MAX_WORDS = 2_000_000;
@@ -161,9 +164,126 @@ let activeBreachFilterCache = null;
  * Loads a production-scale compiled XOR filter JSON produced by
  * `node scripts/compile-breach-filter.mjs <wordlist-50k-250k.txt> <output.json>`.
  */
+
+const BINARY_FUSE_MAGIC = 'ARIX-BFUSE16-V1';
+
+function segmentLengthForSize(size) {
+  if (size <= 1) return 1;
+  const raw = Math.floor(Math.pow(2, Math.floor(Math.log(size) / Math.log(3.33) + 2.25)));
+  return Math.max(1, Math.min(1 << 18, raw));
+}
+
+function binaryFusePositions(hash, segmentLength, segmentCountLength) {
+  const seg = Number((mix64(hash) * BigInt(segmentCountLength)) >> 64n);
+  const h0 = seg;
+  const h1 = h0 + segmentLength;
+  const h2 = h1 + segmentLength;
+  const hh = mix64(hash ^ 0x9e3779b97f4a7c15n);
+  const mask = segmentLength - 1;
+  return [
+    h0,
+    (h1 ^ Number((hh >> 16n) & BigInt(mask))),
+    (h2 ^ Number(hh & BigInt(mask)))
+  ];
+}
+
+/**
+ * Compile a compact 3-wise Binary Fuse 16-bit filter (~1.13x space overhead,
+ * O(1) lookup, <= 1/65536 false-positive rate) for 100k-1M+ offline breach hashes.
+ */
+export function compileBinaryFuse16Filter(words, { seed = 'arixshield-bfuse-v1', maxWords = MAX_WORDS, retries = 24 } = {}) {
+  if (!Array.isArray(words) && !(words && typeof words[Symbol.iterator] === 'function')) throw new TypeError('words must be iterable');
+  const unique = new Set();
+  for (const word of words) {
+    const normalized = normalizeBreachCandidate(word);
+    if (normalized) unique.add(normalized);
+    if (unique.size > maxWords) throw new RangeError(`word list exceeds maxWords (${maxWords})`);
+  }
+  const values = [...unique];
+  if (!values.length) {
+    return { magic: BINARY_FUSE_MAGIC, seed, count: 0, segmentLength: 1, segmentCountLength: 0, capacity: 0, fingerprints: '' };
+  }
+  // For very small sets (< 32), delegate to segmented XOR-compatible layout with power-of-2 segmentLength
+  const segLen = Math.max(4, segmentLengthForSize(values.length));
+  const sizeFactor = values.length < 1000 ? 1.35 : 1.15;
+  const capacity = Math.max(segLen * 3, Math.ceil((values.length * sizeFactor) / segLen) * segLen);
+  const segmentCount = Math.max(3, Math.floor(capacity / segLen));
+  const segmentCountLength = Math.max(1, (segmentCount - 2) * segLen);
+  const arrayLength = segmentCount * segLen;
+
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const attemptSeed = attempt ? `${seed}:${attempt}` : seed;
+    const hashes = values.map((v) => hash64(v, attemptSeed));
+    const slots = hashes.map((h) => binaryFusePositions(h, segLen, segmentCountLength));
+    const degree = new Uint32Array(arrayLength);
+    const xors = new Uint32Array(arrayLength);
+    for (let i = 0; i < slots.length; i++) {
+      for (const s of slots[i]) { degree[s]++; xors[s] ^= i; }
+    }
+    const queue = [];
+    for (let s = 0; s < arrayLength; s++) if (degree[s] === 1) queue.push(s);
+    const stack = [];
+    for (let head = 0; head < queue.length; head++) {
+      const s = queue[head];
+      if (degree[s] !== 1) continue;
+      const idx = xors[s];
+      stack.push([idx, s]);
+      for (const other of slots[idx]) {
+        if (degree[other] === 0) continue;
+        degree[other]--;
+        xors[other] ^= idx;
+        if (degree[other] === 1) queue.push(other);
+      }
+    }
+    if (stack.length !== values.length) continue;
+    const arr = new Uint16Array(arrayLength);
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const [idx, selected] = stack[i];
+      let fp = fingerprint(hashes[idx]);
+      for (const s of slots[idx]) if (s !== selected) fp ^= arr[s];
+      arr[selected] = fp;
+    }
+    const bytes = Buffer.alloc(arr.length * 2);
+    for (let i = 0; i < arr.length; i++) bytes.writeUInt16LE(arr[i], i * 2);
+    return {
+      magic: BINARY_FUSE_MAGIC,
+      seed: attemptSeed,
+      count: values.length,
+      segmentLength: segLen,
+      segmentCountLength,
+      capacity: arrayLength,
+      fingerprints: bytes.toString('base64')
+    };
+  }
+  throw new Error('BINARY_FUSE_BUILD_FAILED');
+}
+
+export function createBinaryFuse16Filter(filter) {
+  if (!filter || filter.magic !== BINARY_FUSE_MAGIC || typeof filter.seed !== 'string' || !Number.isInteger(filter.count) || filter.count < 0) {
+    throw new TypeError('Invalid Arix Binary Fuse 16 filter');
+  }
+  if (filter.count === 0) return Object.freeze({ has: () => false, count: 0, format: 'binary-fuse-16', falsePositiveRateUpperBound: 1 / 65536 });
+  const bytes = Buffer.from(filter.fingerprints, 'base64');
+  if (bytes.length !== filter.capacity * 2) throw new TypeError('Invalid Binary Fuse 16 payload length');
+  const { seed, segmentLength, segmentCountLength } = filter;
+  return Object.freeze({
+    count: filter.count,
+    format: 'binary-fuse-16',
+    falsePositiveRateUpperBound: 1 / 65536,
+    has(value) {
+      const normalized = normalizeBreachCandidate(value);
+      if (!normalized) return false;
+      const hash = hash64(normalized, seed);
+      const [a, b, c] = binaryFusePositions(hash, segmentLength, segmentCountLength);
+      return (bytes.readUInt16LE(a * 2) ^ bytes.readUInt16LE(b * 2) ^ bytes.readUInt16LE(c * 2)) === fingerprint(hash);
+    }
+  });
+}
+
 export function loadCompiledBreachFilter(filePath) {
   if (!filePath || typeof filePath !== 'string') throw new TypeError('Compiled breach filter file path is required');
   const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  if (parsed?.magic === BINARY_FUSE_MAGIC) return createBinaryFuse16Filter(parsed);
   return createXorFilter(parsed);
 }
 
@@ -174,7 +294,13 @@ export function getActiveBreachFilter({ env = process.env } = {}) {
     try {
       activeBreachFilterCache = loadCompiledBreachFilter(configured);
       return activeBreachFilterCache;
-    } catch { /* Fall back cleanly to built-in compiled filter if file is missing. */ }
+    } catch { /* Fall back cleanly to bundled 100k+ or built-in compiled filter. */ }
+  }
+  if (existsSync(BUNDLED_CORPUS_PATH)) {
+    try {
+      activeBreachFilterCache = loadCompiledBreachFilter(BUNDLED_CORPUS_PATH);
+      return activeBreachFilterCache;
+    } catch { /* Fall back cleanly to built-in compiled filter. */ }
   }
   return defaultBreachFilter;
 }

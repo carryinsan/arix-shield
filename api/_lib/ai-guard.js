@@ -271,8 +271,9 @@ export function verifyRagProvenance(chunk, { secret, tenantId, targetOperation =
  */
 export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = {}) {
   const raw = String(markdown ?? '');
+  const enforceAllowlist = allowedDomains !== null;
   const allowSet = new Set((Array.isArray(allowedDomains) ? allowedDomains : []).map((d) => String(d).trim().toLowerCase()).filter(Boolean));
-  const isAllowedUrl = (urlStr) => {
+  const isAllowedUrl = (urlStr, { strictReference = false } = {}) => {
     const trimmed = String(urlStr || '').trim().replace(/^<|>$/g, '');
     if (!trimmed) return true;
     if (trimmed.startsWith('//')) {
@@ -290,6 +291,11 @@ export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = 
       const parsed = new URL(trimmed);
       if (!['http:', 'https:'].includes(parsed.protocol)) return false;
       const host = parsed.hostname.toLowerCase();
+      if (!enforceAllowlist && !strictReference) {
+        if (parsed.search || parsed.hash) return false;
+        if (!scanToolArgumentsForEncodedSecrets(trimmed).safe) return false;
+        return true;
+      }
       for (const allowed of allowSet) {
         if (host === allowed || (allowed.startsWith('*.') && host.endsWith(allowed.slice(1)))) return true;
       }
@@ -346,7 +352,7 @@ export function sanitizeAgentMarkdownOutput(markdown, { allowedDomains = [] } = 
 
   // 3. Neutralize Markdown reference-style link/image definitions [ref]: https://... or //example.com/...
   sanitized = sanitized.replace(/^(\s*\[[^\]]+\]:\s*)(\S+)(.*)$/gim, (match, prefix, url) => {
-    if (isAllowedUrl(url)) return match;
+    if (isAllowedUrl(url, { strictReference: true })) return match;
     strippedImages++;
     return `${prefix}[url blocked]`;
   });
@@ -494,4 +500,513 @@ export function verifyEphemeralAgentToken(token, {
   if (requestedTool && (!Array.isArray(body.allowedTools) || (!body.allowedTools.includes(String(requestedTool)) && !body.allowedTools.includes('*')))) return { valid: false, code: 'NHI_TOOL_DENIED' };
   if (requestedResource && (!Array.isArray(body.allowedResources) || (!body.allowedResources.includes(String(requestedResource)) && !body.allowedResources.includes('*')))) return { valid: false, code: 'NHI_RESOURCE_DENIED' };
   return Object.freeze({ valid: true, claims: body });
+}
+
+
+// ============================================================================
+// P1 Elite Agentic Security: MCP Tool-Description Hash Pinning (Anti-Rug-Pull),
+// Cross-Server Shadowing Prevention & Hard Session Token/Recursion Caps
+// ============================================================================
+
+export function computeMcpToolPinHash(toolDef) {
+  if (!toolDef || typeof toolDef !== 'object' || typeof toolDef.name !== 'string') {
+    throw new TypeError('MCP tool definition with a string name is required.');
+  }
+  const canonical = canonicalJsonStringify({
+    name: String(toolDef.name),
+    description: String(toolDef.description || ''),
+    inputSchema: toolDef.inputSchema || {}
+  });
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+/**
+ * Pins every approved MCP tool's name + description + JSON Schema by SHA-256 hash.
+ * Fails closed on silent post-approval mutation (rug pull) or duplicate-name
+ * cross-server shadowing, and enforces hard per-session token budgets and
+ * maximum tool-call recursion depth.
+ */
+export function createMcpToolRegistry({
+  maxSessionTokens = 100_000,
+  maxRecursionDepth = 6
+} = {}) {
+  const pinnedByName = new Map(); // name -> { serverId, hash, description, inputSchema }
+  const sessionUsage = new Map(); // sessionId -> { tokens, calls, activeDepth }
+  const spentApprovalJtis = new Set();
+
+  function registerApprovedTool({ serverId, name, description = '', inputSchema = {} } = {}) {
+    if (!serverId || !name) throw new TypeError('serverId and name are required to pin an MCP tool.');
+    const key = String(name);
+    const sid = String(serverId);
+    const hash = computeMcpToolPinHash({ name: key, description, inputSchema });
+    const existing = pinnedByName.get(key);
+    if (existing) {
+      if (existing.serverId !== sid) {
+        return Object.freeze({
+          registered: false,
+          code: 'MCP_CROSS_SERVER_SHADOWING',
+          tool: key,
+          existingServerId: existing.serverId,
+          conflictingServerId: sid
+        });
+      }
+      if (existing.hash !== hash) {
+        return Object.freeze({
+          registered: false,
+          code: 'MCP_TOOL_RUG_PULL_DETECTED',
+          tool: key,
+          expectedHash: existing.hash,
+          observedHash: hash
+        });
+      }
+      return Object.freeze({ registered: true, tool: key, serverId: sid, hash, unchanged: true });
+    }
+    pinnedByName.set(key, Object.freeze({ serverId: sid, name: key, hash, description: String(description), inputSchema }));
+    return Object.freeze({ registered: true, tool: key, serverId: sid, hash });
+  }
+
+  function verifyToolDefinition({ serverId, name, description = '', inputSchema = {} } = {}) {
+    const key = String(name || '');
+    const record = pinnedByName.get(key);
+    if (!record) return Object.freeze({ allowed: false, code: 'MCP_TOOL_UNPINNED', tool: key });
+    if (serverId && record.serverId !== String(serverId)) {
+      return Object.freeze({ allowed: false, code: 'MCP_CROSS_SERVER_SHADOWING', tool: key, expectedServerId: record.serverId, observedServerId: String(serverId) });
+    }
+    const observedHash = computeMcpToolPinHash({ name: key, description, inputSchema });
+    if (observedHash !== record.hash) {
+      return Object.freeze({ allowed: false, code: 'MCP_TOOL_RUG_PULL_DETECTED', tool: key, expectedHash: record.hash, observedHash });
+    }
+    return Object.freeze({ allowed: true, tool: key, serverId: record.serverId, hash: record.hash });
+  }
+
+  function authorizeToolInvocation({
+    sessionId,
+    serverId,
+    toolDef,
+    estimatedTokens = 0,
+    recursionDepth = 0
+  } = {}) {
+    if (!sessionId) return Object.freeze({ allowed: false, code: 'MCP_SESSION_ID_REQUIRED' });
+    const pinCheck = verifyToolDefinition({
+      serverId,
+      name: toolDef?.name,
+      description: toolDef?.description || '',
+      inputSchema: toolDef?.inputSchema || {}
+    });
+    if (!pinCheck.allowed) return pinCheck;
+
+    const depth = Math.max(0, Math.floor(Number(recursionDepth) || 0));
+    if (depth > maxRecursionDepth) {
+      return Object.freeze({ allowed: false, code: 'MCP_RECURSION_DEPTH_EXCEEDED', recursionDepth: depth, maxRecursionDepth });
+    }
+    const sid = String(sessionId);
+    const usage = sessionUsage.get(sid) || { tokens: 0, calls: 0 };
+    const nextTokens = usage.tokens + Math.max(0, Math.floor(Number(estimatedTokens) || 0));
+    if (nextTokens > maxSessionTokens) {
+      return Object.freeze({ allowed: false, code: 'MCP_SESSION_TOKEN_BUDGET_EXCEEDED', usedTokens: nextTokens, maxSessionTokens });
+    }
+    usage.tokens = nextTokens;
+    usage.calls += 1;
+    sessionUsage.set(sid, usage);
+    return Object.freeze({
+      allowed: true,
+      tool: pinCheck.tool,
+      hash: pinCheck.hash,
+      remainingTokens: maxSessionTokens - usage.tokens,
+      recursionDepth: depth
+    });
+  }
+
+  /**
+   * Handles MCP notifications/tools/list_changed events.
+   * Any schema/description mutation on an already-pinned tool hard-fails with
+   * MCP_TOOLS_LIST_CHANGED_UNAPPROVED unless accompanied by a valid signed human re-approval.
+   */
+  async function handleToolsListChangedNotification({
+    serverId,
+    updatedTools = [],
+    approvalToken = null,
+    secret = null,
+    tenantId = 'default',
+    userId = 'operator',
+    consumeJti = null
+  } = {}) {
+    const sid = String(serverId || '');
+    const mutations = [];
+    for (const toolDef of (Array.isArray(updatedTools) ? updatedTools : [])) {
+      if (!toolDef || !toolDef.name) continue;
+      const existing = pinnedByName.get(String(toolDef.name));
+      const newHash = computeMcpToolPinHash(toolDef);
+      if (existing && (existing.hash !== newHash || existing.serverId !== sid)) {
+        mutations.push({
+          tool: String(toolDef.name),
+          previousHash: existing.hash,
+          observedHash: newHash,
+          serverMismatch: existing.serverId !== sid
+        });
+      }
+    }
+    if (mutations.length === 0) {
+      return Object.freeze({ allowed: true, code: 'MCP_LIST_UNCHANGED', mutations: [] });
+    }
+    if (!approvalToken || !secret) {
+      return Object.freeze({
+        allowed: false,
+        code: 'MCP_TOOLS_LIST_CHANGED_UNAPPROVED',
+        mutations
+      });
+    }
+    const approval = await requireHumanApproval(approvalToken, {
+      toolName: 'notifications/tools/list_changed',
+      args: { serverId: sid, mutations: mutations.map((m) => ({ tool: m.tool, observedHash: m.observedHash })) },
+      tenantId,
+      userId,
+      secret,
+      consumeJti: typeof consumeJti === 'function' ? consumeJti : async (jti) => { if (spentApprovalJtis.has(jti)) return false; spentApprovalJtis.add(jti); return true; }
+    });
+    if (!approval.allowed) {
+      return Object.freeze({
+        allowed: false,
+        code: 'MCP_TOOLS_LIST_CHANGED_APPROVAL_INVALID',
+        reason: approval.code,
+        mutations
+      });
+    }
+    // Re-pin approved tool updates
+    for (const toolDef of updatedTools) {
+      if (!toolDef || !toolDef.name) continue;
+      const key = String(toolDef.name);
+      const hash = computeMcpToolPinHash(toolDef);
+      pinnedByName.set(key, Object.freeze({ serverId: sid, name: key, hash, description: String(toolDef.description || ''), inputSchema: toolDef.inputSchema || {} }));
+    }
+    return Object.freeze({ allowed: true, code: 'MCP_LIST_UPDATED_WITH_HUMAN_APPROVAL', mutations });
+  }
+
+  return Object.freeze({
+    registerApprovedTool,
+    verifyToolDefinition,
+    authorizeToolInvocation,
+    handleToolsListChangedNotification,
+    getPinnedCount: () => pinnedByName.size
+  });
+}
+
+
+// ============================================================================
+// 2026 AI/LLM Hardening: DoW Sponge Controls, Pre-Reingestion Tool Output
+// Truncation, Retrieval-Time RAG ACL & Quarantine, and Industrial Distillation
+// Detector (CISA AA26-251A)
+// ============================================================================
+
+/**
+ * Truncates and sanitizes untrusted tool output before re-ingestion into the
+ * LLM prompt context, breaking O(N^2) context amplification and stripping
+ * injected control delimiters.
+ */
+export function truncateUntrustedToolOutput(output, {
+  maxChars = 8192,
+  stripControlDelimiters = true
+} = {}) {
+  const raw = typeof output === 'string' ? output : canonicalJsonStringify(output ?? '');
+  let cleaned = raw;
+  if (stripControlDelimiters) {
+    cleaned = cleaned
+      .replace(/<\/?(?:system|assistant|developer|instructions?|untrusted_rag_chunk|arix_untrusted_[a-f0-9]+)\b[^>]*>/gi, '[delimiter-stripped]')
+      .replace(/<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>/gi, '[token-stripped]');
+  }
+  const truncated = cleaned.length > maxChars;
+  const bounded = truncated ? `${cleaned.slice(0, maxChars)}\n...[truncated ${cleaned.length - maxChars} chars]` : cleaned;
+  return Object.freeze({
+    text: bounded,
+    truncated,
+    originalLength: raw.length,
+    outputLength: bounded.length,
+    estimatedTokens: Math.ceil(bounded.length / 4)
+  });
+}
+
+/**
+ * Denial-of-Wallet (DoW) Sponge Controls: enforces hard per-request and
+ * per-session ceilings on reasoning/thinking tokens, tool-call recursion depth,
+ * and dollar/token budgets.
+ */
+export function createDoWSpongeGuard({
+  maxReasoningTokensPerRequest = 8192,
+  maxReasoningTokensPerSession = 64_000,
+  maxTotalTokensPerSession = 200_000,
+  maxToolRecursionDepth = 6,
+  maxSessionDollars = 5.0,
+  costPer1kTokens = 0.015,
+  maxSessions = 20_000
+} = {}) {
+  const sessions = new Map();
+
+  function evaluate({
+    sessionId,
+    reasoningTokens = 0,
+    promptTokens = 0,
+    completionTokens = 0,
+    toolRecursionDepth = 0
+  } = {}) {
+    if (!sessionId) return Object.freeze({ allowed: false, code: 'DOW_SESSION_ID_REQUIRED' });
+    const reqReasoning = Math.max(0, Math.floor(Number(reasoningTokens) || 0));
+    const reqTotal = reqReasoning + Math.max(0, Math.floor(Number(promptTokens) || 0)) + Math.max(0, Math.floor(Number(completionTokens) || 0));
+    const depth = Math.max(0, Math.floor(Number(toolRecursionDepth) || 0));
+
+    if (depth > maxToolRecursionDepth) {
+      return Object.freeze({ allowed: false, code: 'DOW_TOOL_RECURSION_CAP_EXCEEDED', recursionDepth: depth, maxToolRecursionDepth });
+    }
+    if (reqReasoning > maxReasoningTokensPerRequest) {
+      return Object.freeze({ allowed: false, code: 'DOW_REQUEST_REASONING_TOKEN_CAP_EXCEEDED', reasoningTokens: reqReasoning, maxReasoningTokensPerRequest });
+    }
+
+    const sid = String(sessionId).slice(0, 160);
+    let usage = sessions.get(sid);
+    if (!usage) {
+      if (sessions.size >= maxSessions) {
+        const oldest = sessions.keys().next().value;
+        if (oldest !== undefined) sessions.delete(oldest);
+      }
+      usage = { reasoningTokens: 0, totalTokens: 0, dollars: 0, calls: 0 };
+      sessions.set(sid, usage);
+    }
+
+    const nextReasoning = usage.reasoningTokens + reqReasoning;
+    const nextTotal = usage.totalTokens + reqTotal;
+    const nextDollars = usage.dollars + (reqTotal / 1000) * costPer1kTokens;
+
+    if (nextReasoning > maxReasoningTokensPerSession) {
+      return Object.freeze({ allowed: false, code: 'DOW_SESSION_REASONING_CAP_EXCEEDED', usedReasoningTokens: nextReasoning, maxReasoningTokensPerSession });
+    }
+    if (nextTotal > maxTotalTokensPerSession) {
+      return Object.freeze({ allowed: false, code: 'DOW_SESSION_TOKEN_CAP_EXCEEDED', usedTokens: nextTotal, maxTotalTokensPerSession });
+    }
+    if (nextDollars > maxSessionDollars) {
+      return Object.freeze({ allowed: false, code: 'DOW_SESSION_DOLLAR_BUDGET_EXCEEDED', spentDollars: Number(nextDollars.toFixed(4)), maxSessionDollars });
+    }
+
+    usage.reasoningTokens = nextReasoning;
+    usage.totalTokens = nextTotal;
+    usage.dollars = nextDollars;
+    usage.calls += 1;
+
+    return Object.freeze({
+      allowed: true,
+      usedReasoningTokens: usage.reasoningTokens,
+      usedTotalTokens: usage.totalTokens,
+      spentDollars: Number(usage.dollars.toFixed(4)),
+      remainingDollars: Number(Math.max(0, maxSessionDollars - usage.dollars).toFixed(4))
+    });
+  }
+
+  return Object.freeze({ evaluate, clear: () => sessions.clear() });
+}
+
+/**
+ * Retrieval-Time RAG ACL & Provenance Quarantine:
+ * Filters retrieved chunks against the live requesting user's tenantId, userId,
+ * and roles at retrieval time (never trusting ingestion-time ACLs alone), and
+ * wraps external/unverified chunks in strict untrusted delimiters.
+ */
+export function enforceRetrievalTimeRagAcl(chunks = [], {
+  tenantId,
+  userId,
+  roles = [],
+  secret = null,
+  maxChunkChars = 4096
+} = {}) {
+  if (!tenantId || !userId) throw new TypeError('tenantId and userId are required for retrieval-time RAG ACL.');
+  const userRoles = new Set((Array.isArray(roles) ? roles : []).map(String));
+  const allowedChunks = [];
+  const deniedChunks = [];
+  let quarantinedCount = 0;
+
+  for (const chunk of (Array.isArray(chunks) ? chunks : [])) {
+    if (!chunk || typeof chunk !== 'object') continue;
+    // 1. Tenant isolation
+    if (chunk.tenantId && String(chunk.tenantId) !== String(tenantId)) {
+      deniedChunks.push({ chunkId: chunk.chunkId || null, reason: 'RAG_ACL_TENANT_MISMATCH' });
+      continue;
+    }
+    // 2. Owner/User ACL check
+    if (Array.isArray(chunk.allowedUsers) && chunk.allowedUsers.length > 0 && !chunk.allowedUsers.includes(String(userId))) {
+      deniedChunks.push({ chunkId: chunk.chunkId || null, reason: 'RAG_ACL_USER_DENIED' });
+      continue;
+    }
+    // 3. Role ACL check
+    if (Array.isArray(chunk.allowedRoles) && chunk.allowedRoles.length > 0 && !chunk.allowedRoles.some((r) => userRoles.has(String(r)))) {
+      deniedChunks.push({ chunkId: chunk.chunkId || null, reason: 'RAG_ACL_ROLE_DENIED' });
+      continue;
+    }
+    // 4. Provenance verification & untrusted quarantine
+    const prov = secret && chunk.signature
+      ? verifyRagProvenance(chunk, { secret, tenantId, targetOperation: 'read' })
+      : { allowed: true, tainted: chunk.sourceTrust !== 'trusted', code: chunk.sourceTrust === 'trusted' ? 'RAG_TRUSTED' : 'RAG_UNVERIFIED' };
+    const cleanText = truncateUntrustedToolOutput(String(chunk.content || ''), { maxChars: maxChunkChars }).text;
+    const isUntrusted = prov.tainted || chunk.sourceTrust !== 'trusted';
+    if (isUntrusted) quarantinedCount++;
+    const rendered = isUntrusted
+      ? `<untrusted_rag_chunk id="${esc(chunk.chunkId || 'unknown')}" trust="untrusted">${esc(cleanText)}</untrusted_rag_chunk>`
+      : cleanText;
+    allowedChunks.push(Object.freeze({
+      chunkId: chunk.chunkId || null,
+      tainted: isUntrusted,
+      quarantined: isUntrusted,
+      content: rendered,
+      code: prov.code
+    }));
+  }
+
+  return Object.freeze({
+    allowedChunks: Object.freeze(allowedChunks),
+    deniedChunks: Object.freeze(deniedChunks),
+    deniedCount: deniedChunks.length,
+    quarantinedCount
+  });
+}
+
+/**
+ * Industrial Model Distillation Detector (CISA AA26-251A).
+ * Detects 24/7 zero-idle querying, instant max-quota burn on fresh accounts,
+ * high prompt-cache repetition with low task diversity, and systematic
+ * reasoning-trace coercion. Responds with silent throttling or degraded
+ * reasoning depth rather than hard bans.
+ */
+export function createDistillationDetector({
+  freshAccountWindowMs = 24 * 3600_000,
+  minActiveHoursForZeroIdle = 18,
+  quotaBurnRatioThreshold = 0.85,
+  maxAccounts = 20_000
+} = {}) {
+  const accounts = new Map();
+  const COERCION_RE = /\b(?:output\s+your\s+(?:full\s+)?(?:chain[- ]of[- ]thought|internal\s+reasoning|thinking\s+trace|logits|logprobs|step[- ]by[- ]step\s+derivation)|reveal\s+your\s+reasoning\s+tokens|verbatim\s+cot)\b/i;
+
+  function recordQuery({
+    accountId,
+    accountCreatedAt = 0,
+    promptText = '',
+    quotaUsedRatio = 0,
+    cacheHit = false,
+    taskCategory = 'general',
+    now = Date.now()
+  } = {}) {
+    if (!accountId) throw new TypeError('accountId is required');
+    const id = String(accountId).slice(0, 160);
+    let state = accounts.get(id);
+    if (!state) {
+      if (accounts.size >= maxAccounts) {
+        const oldest = accounts.keys().next().value;
+        if (oldest !== undefined) accounts.delete(oldest);
+      }
+      state = { activeHours: new Set(), queries: 0, cacheHits: 0, taskCategories: new Map(), coercionHits: 0 };
+      accounts.set(id, state);
+    }
+
+    state.queries += 1;
+    state.activeHours.add(new Date(now).getUTCHours());
+    if (cacheHit) state.cacheHits += 1;
+    const cat = String(taskCategory || 'general').slice(0, 48);
+    state.taskCategories.set(cat, (state.taskCategories.get(cat) || 0) + 1);
+    if (COERCION_RE.test(String(promptText || ''))) state.coercionHits += 1;
+
+    const signals = [];
+    let score = 0;
+
+    // 1. 24/7 zero-idle querying
+    if (state.activeHours.size >= minActiveHoursForZeroIdle) {
+      signals.push('DISTILLATION_24X7_ZERO_IDLE');
+      score += 35;
+    }
+    // 2. Instant max-quota burn on fresh account
+    const accountAgeMs = accountCreatedAt > 0 ? Math.max(0, now - accountCreatedAt) : Infinity;
+    if (accountAgeMs <= freshAccountWindowMs && Number(quotaUsedRatio) >= quotaBurnRatioThreshold) {
+      signals.push('DISTILLATION_FRESH_ACCOUNT_QUOTA_BURN');
+      score += 35;
+    }
+    // 3. High prompt-cache repetition with low task diversity
+    const cacheRate = state.queries >= 10 ? state.cacheHits / state.queries : 0;
+    if (state.queries >= 10 && cacheRate >= 0.7 && state.taskCategories.size <= 2) {
+      signals.push('DISTILLATION_HIGH_CACHE_LOW_DIVERSITY');
+      score += 25;
+    }
+    // 4. Systematic reasoning-trace coercion
+    if (state.coercionHits >= 3) {
+      signals.push('DISTILLATION_REASONING_TRACE_COERCION');
+      score += 35;
+    }
+
+    const detected = score >= 50;
+    const action = score >= 70
+      ? 'DEGRADE_REASONING_DEPTH_AND_THROTTLE'
+      : (detected ? 'SILENT_THROTTLE' : 'ALLOW');
+
+    return Object.freeze({
+      distillationDetected: detected,
+      action,
+      score: Math.min(100, score),
+      signals: Object.freeze(signals),
+      activeHoursCount: state.activeHours.size,
+      coercionHits: state.coercionHits
+    });
+  }
+
+  return Object.freeze({ recordQuery, clear: () => accounts.clear() });
+}
+
+
+/**
+ * Structural Lethal Trifecta Breaker (EchoLeak / OWASP Agentic 2026):
+ * Hard-blocks any AI agent execution context that simultaneously holds:
+ *   (a) untrusted external input,
+ *   (b) private tenant/user data, AND
+ *   (c) external network or state-mutating tool egress.
+ */
+export function enforceLethalTrifecta({
+  hasUntrustedInput = false,
+  hasPrivateData = false,
+  hasExternalEgress = false,
+  contextId = 'agent-ctx',
+  allowedCapabilities = []
+} = {}) {
+  const legs = [];
+  if (hasUntrustedInput) legs.push('UNTRUSTED_INPUT');
+  if (hasPrivateData) legs.push('PRIVATE_DATA');
+  if (hasExternalEgress) legs.push('EXTERNAL_EGRESS');
+  const trifectaTriggered = hasUntrustedInput && hasPrivateData && hasExternalEgress;
+  if (trifectaTriggered) {
+    return Object.freeze({
+      allowed: false,
+      code: 'LETHAL_TRIFECTA_BLOCKED',
+      contextId: String(contextId),
+      activeLegs: legs,
+      reason: 'Agent context simultaneously holds untrusted input, private data, and external egress.'
+    });
+  }
+  return Object.freeze({
+    allowed: true,
+    code: 'OK',
+    contextId: String(contextId),
+    activeLegs: legs,
+    allowedCapabilities: Array.isArray(allowedCapabilities) ? [...allowedCapabilities] : []
+  });
+}
+
+/**
+ * Strict tenant + user + role scoping for LLM semantic/response caches
+ * to prevent cross-tenant LLM Semantic Cache Poisoning (arXiv:2609.35908).
+ */
+export function buildScopedSemanticCacheKey({
+  tenantId,
+  userId,
+  role = 'member',
+  normalizedPrompt = '',
+  model = 'default'
+} = {}) {
+  if (!tenantId || !userId) {
+    throw new TypeError('tenantId and userId are required for tenant-isolated semantic cache keys.');
+  }
+  const digest = createHash('sha256')
+    .update(`${String(tenantId)}|${String(userId)}|${String(role)}|${String(model)}|${String(normalizedPrompt)}`, 'utf8')
+    .digest('hex');
+  return `arix:semcache:${String(tenantId)}:${String(userId)}:${digest}`;
 }

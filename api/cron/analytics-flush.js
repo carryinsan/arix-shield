@@ -17,7 +17,7 @@ async function handler(req, res) {
     let accepted = 0;
     while (budget > 0) {
       const raw = await listPopBatch(queueKey, Math.min(500, budget));
-      const events = raw.flatMap((value) => { try { return [typeof value === 'string' ? JSON.parse(value) : value]; } catch { return []; } });
+      const events = raw.flatMap((value) => { try { const parsed = typeof value === 'string' ? JSON.parse(value) : value; return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? [parsed] : []; } catch { return []; } });
       if (!events.length) break;
       try {
         const result = await writeAnalyticsBatch(projectId, events);

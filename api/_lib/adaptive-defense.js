@@ -1191,3 +1191,117 @@ export function createBatchedTelemetryWriter({
     get pending() { return queue.length; }
   });
 }
+
+
+/**
+ * Tier 2 Per-Route Failure Policy Resolver:
+ * Fail-closed on auth, payments, admin, billing, and mutating routes;
+ * Fail-open with alert on public/static reads so a rule bug never causes
+ * a site-wide outage.
+ */
+const FAIL_CLOSED_PATH_RE = /^\/(?:api\/)?(?:auth|login|logout|register|signup|session|oauth|token|webauthn|mfa|passkey|payment|payments|checkout|billing|transfer|wallet|payout|refund|admin|internal|settings|users|account|keys|webhooks)(?:\/|$)/i;
+
+export function resolveRouteFailurePolicy({ method = 'GET', path = '/', explicitFailClosed } = {}) {
+  if (explicitFailClosed === true) {
+    return Object.freeze({ policy: 'FAIL_CLOSED', failClosed: true, alert: true, reason: 'explicit_fail_closed' });
+  }
+  if (explicitFailClosed === false) {
+    return Object.freeze({ policy: 'FAIL_OPEN_WITH_ALERT', failClosed: false, alert: true, reason: 'explicit_fail_open' });
+  }
+  const m = String(method || 'GET').toUpperCase();
+  const p = String(path || '/').split('?')[0];
+  const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(m);
+  const isSensitivePath = FAIL_CLOSED_PATH_RE.test(p);
+  if (isMutating || isSensitivePath) {
+    return Object.freeze({ policy: 'FAIL_CLOSED', failClosed: true, alert: true, reason: isSensitivePath ? 'sensitive_route' : 'mutating_method' });
+  }
+  return Object.freeze({ policy: 'FAIL_OPEN_WITH_ALERT', failClosed: false, alert: true, reason: 'public_read_route' });
+}
+
+/**
+ * Tier 2 Automated EWMA/CUSUM Canary Rollback Controller:
+ * Monitors authenticated traffic 4xx/block ratios for newly promoted canary rules.
+ * If a canary rule causes the authenticated block ratio to breach the EWMA/CUSUM
+ * ceiling, it is automatically demoted back to SHADOW mode immediately.
+ */
+export function createCanaryRollbackController({
+  ewmaAlpha = 0.2,
+  cusumSlack = 0.015,
+  cusumThreshold = 0.08,
+  maxAuthBlockRatio = 0.05,
+  minCanarySamples = 10
+} = {}) {
+  const rules = new Map(); // ruleId -> { mode: 'SHADOW'|'CANARY'|'ENFORCE', baselineEwma, cusum, authTotal, authBlocked, rolledBackAt }
+
+  function registerRule(ruleId, { mode = 'CANARY', baselineBlockRatio = 0.005 } = {}) {
+    const id = String(ruleId || '');
+    if (!id) throw new TypeError('ruleId is required');
+    const state = {
+      ruleId: id,
+      mode: mode === 'ENFORCE' ? 'ENFORCE' : (mode === 'SHADOW' ? 'SHADOW' : 'CANARY'),
+      baselineEwma: Math.max(0, Math.min(0.5, Number(baselineBlockRatio) || 0.005)),
+      cusum: 0,
+      authTotal: 0,
+      authBlocked: 0,
+      rolledBackAt: null,
+      rollbackReason: null
+    };
+    rules.set(id, state);
+    return Object.freeze({ ...state });
+  }
+
+  function recordOutcome(ruleId, { authenticated = true, blocked = false, statusCode = 200, now = Date.now() } = {}) {
+    const id = String(ruleId || '');
+    let state = rules.get(id);
+    if (!state) {
+      registerRule(id, { mode: 'CANARY' });
+      state = rules.get(id);
+    }
+    if (!authenticated || state.mode === 'SHADOW') {
+      return Object.freeze({ ruleId: id, mode: state.mode, rolledBack: false, cusum: state.cusum });
+    }
+    state.authTotal += 1;
+    const isAuthBlock = Boolean(blocked) || statusCode === 403 || statusCode === 429;
+    if (isAuthBlock) state.authBlocked += 1;
+    const sample = isAuthBlock ? 1 : 0;
+    const currentRatio = state.authBlocked / state.authTotal;
+    // One-sided CUSUM detecting upward shift in authenticated block rate
+    const deviation = sample - (state.baselineEwma + cusumSlack);
+    state.cusum = Math.max(0, state.cusum + deviation * ewmaAlpha);
+    // Update baseline EWMA only when non-blocked or below threshold
+    if (!isAuthBlock) {
+      state.baselineEwma = (1 - ewmaAlpha) * state.baselineEwma + ewmaAlpha * sample;
+    }
+
+    if (state.authTotal >= minCanarySamples && (currentRatio > maxAuthBlockRatio || state.cusum >= cusumThreshold)) {
+      state.mode = 'SHADOW';
+      state.rolledBackAt = now;
+      state.rollbackReason = currentRatio > maxAuthBlockRatio ? 'AUTH_BLOCK_RATIO_EXCEEDED' : 'CUSUM_DRIFT_BREACH';
+      return Object.freeze({
+        ruleId: id,
+        mode: 'SHADOW',
+        rolledBack: true,
+        reason: state.rollbackReason,
+        authBlockRatio: Number(currentRatio.toFixed(4)),
+        cusum: Number(state.cusum.toFixed(4))
+      });
+    }
+    return Object.freeze({
+      ruleId: id,
+      mode: state.mode,
+      rolledBack: false,
+      authBlockRatio: Number(currentRatio.toFixed(4)),
+      cusum: Number(state.cusum.toFixed(4))
+    });
+  }
+
+  function getRuleState(ruleId) {
+    const s = rules.get(String(ruleId || ''));
+    return s ? Object.freeze({ ...s }) : null;
+  }
+
+  function getStatus() {
+    return Object.freeze(Object.fromEntries([...rules.entries()].map(([k, v]) => [k, Object.freeze({ ...v })])));
+  }
+  return Object.freeze({ registerRule, recordOutcome, getRuleState, getStatus, clear: () => rules.clear() });
+}

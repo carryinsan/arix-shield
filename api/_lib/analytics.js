@@ -41,7 +41,9 @@ export function analyticsConfigured() {
 
 export async function writeAnalyticsBatch(projectId, events) {
   if (!Array.isArray(events) || !events.length) return { accepted: 0, provider: 'none' };
-  const rows = events.map((event) => sanitizeEvent(projectId, event));
+  const validEvents = events.filter((event) => event && typeof event === 'object' && !Array.isArray(event));
+  if (!validEvents.length) return { accepted: 0, provider: 'none' };
+  const rows = validEvents.map((event) => sanitizeEvent(projectId, event));
   if (process.env.ARIX_CLICKHOUSE_URL && process.env.ARIX_CLICKHOUSE_DATABASE && process.env.ARIX_CLICKHOUSE_USER && process.env.ARIX_CLICKHOUSE_PASSWORD) {
     const database = validIdentifier(process.env.ARIX_CLICKHOUSE_DATABASE, 'default');
     const table = validIdentifier(process.env.ARIX_CLICKHOUSE_TABLE, 'arixshield_events');

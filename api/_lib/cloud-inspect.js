@@ -17,8 +17,25 @@ import { isActorBackedOff, banActorForHoneypot } from './abuse.js';
 import {
   inspectPromptInjection,
   scanToolArgumentsForEncodedSecrets,
-  sanitizeAgentMarkdownOutput
+  sanitizeAgentMarkdownOutput,
+  enforceLethalTrifecta
 } from './ai-guard.js';
+import { checkEarlyDataReplay, enforceSecFetchSite } from './http.js';
+import {
+  getOrFetchGodSnapshot,
+  checkBanWithBloom,
+  recordHoneypotBanAndRefreshSnapshot,
+  evaluateThreeGearRateLimit,
+  mintCleanSessionPassport,
+  verifyCleanSessionPassport,
+  pushExpressThreatEvent,
+  recordBatchedAllowedRollup,
+  recordBorderlineRequest,
+  triggerRetrospectiveCatch,
+  recordHonestyFailOpen,
+  recordHonestyStrictVerification,
+  recordHonestyLatencySample
+} from './edge-optimizer.js';
 
 const STATIC_ASSET_RE = /\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|mp4|webm|mp3|ogg|pdf)$/i;
 const SENSITIVE_HEADER_NAMES = new Set([
@@ -78,7 +95,14 @@ const BLOCK_WAF_IDS = new Set([
   'XSS_HTML',
   'SSTI_TEMPLATE',
   'XML_DTD_XXE',
-  'PROMPT_INJECTION'
+  'PROMPT_INJECTION',
+  'WAFFLED_RFC2231_CONTINUATION',
+  'WAFFLED_HEADER_NULL_BYTE',
+  'WAFFLED_MULTIPART_NULL_BYTE',
+  'WAFFLED_NON_UTF8_CHARSET',
+  'WAFFLED_TRUNCATED_MULTIPART_EOF',
+  'WAFFLED_BROTLI_BLOCKED',
+  'WAFFLED_STACKED_CONTENT_ENCODING'
 ]);
 
 const slowAndLow = createSlowAndLowGraph({ clusterAccountThreshold: 5, consecutiveSpanThreshold: 8 });
@@ -119,6 +143,14 @@ export function setCachedProject(keyHash, value) {
     expiresAt: now + PROJECT_CACHE_TTL_MS,
     staleUntil: now + PROJECT_CACHE_STALE_TTL_MS
   });
+}
+
+export function invalidateCachedProject(keyHash) {
+  if (!keyHash) {
+    projectLookupCache.clear();
+    return;
+  }
+  projectLookupCache.delete(keyHash);
 }
 
 export function invalidateProjectCache(projectId = null) {
@@ -255,11 +287,35 @@ export function extractRealClientIp(headers, fallbackIp = '') {
   return explicitIp || 'unknown';
 }
 
-function isStaticOrPreflight(method, path) {
-  if (method === 'OPTIONS') return true;
+function hasAnyHeader(headers, names) {
+  if (!headers || typeof headers !== 'object') return false;
+  for (const [k, v] of Object.entries(headers)) {
+    if (v === undefined || v === null || String(v).trim() === '') continue;
+    if (names.includes(String(k).toLowerCase())) return true;
+  }
+  return false;
+}
+
+function hasNonEmptyBody(rawBody) {
+  if (rawBody === undefined || rawBody === null || rawBody === '') return false;
+  if (typeof rawBody === 'string') return rawBody.trim().length > 0;
+  if (typeof rawBody === 'object') return Object.keys(rawBody).length > 0;
+  return true;
+}
+
+function isStaticOrPreflight(method, path, headers = null, rawBody = null) {
   const raw = String(path || '/');
+  const pathname = (raw.split('?')[0] || '/').toLowerCase();
   if (raw.includes('?') || raw.includes('..') || /%2e|%2f|%5c/i.test(raw)) return false;
+  if (hasNonEmptyBody(rawBody)) return false;
+  if (hasAnyHeader(headers, ['content-encoding', 'x-arix-canary'])) return false;
+  if (method === 'OPTIONS') {
+    if (hasAnyHeader(headers, ['x-arix-pop', 'x-arix-clearance'])) return false;
+    if (HONEYPOT_PATHS.has(pathname) || pathname.startsWith('/.env') || pathname.startsWith('/.git')) return false;
+    return true;
+  }
   if ((method === 'GET' || method === 'HEAD') && (raw === '/robots.txt' || raw === '/favicon.ico' || raw === '/sitemap.xml')) return true;
+  if (pathname.startsWith('/api/')) return false;
   return method === 'GET' && STATIC_ASSET_RE.test(raw);
 }
 
@@ -297,7 +353,31 @@ function raceWithTimeout(promise, ms, fallback) {
   });
 }
 
-function scanUniversalRamVectors(url, headers, jsonKeys, rawBodyStr = '') {
+const RAM_RICH_TEXT_FIELDS = new Set([
+  'content', 'markdown', 'bio', 'description', 'article', 'post', 'tutorial',
+  'docs', 'doc', 'document', 'notes', 'summary', 'body', 'comment', 'commenttext',
+  'review', 'reviewtext', 'review_text', 'reviewbody', 'feedback', 'message',
+  'supportnote', 'support_note'
+]);
+
+function collectNonRichTextStrings(obj, out = [], depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 8 || out.length >= 256) return out;
+  if (Array.isArray(obj)) {
+    for (const item of obj.slice(0, 64)) {
+      if (typeof item === 'string') out.push(item);
+      else if (item && typeof item === 'object') collectNonRichTextStrings(item, out, depth + 1);
+    }
+    return out;
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    if (RAM_RICH_TEXT_FIELDS.has(String(k).toLowerCase())) continue;
+    if (typeof v === 'string') out.push(v);
+    else if (v && typeof v === 'object') collectNonRichTextStrings(v, out, depth + 1);
+  }
+  return out;
+}
+
+function scanUniversalRamVectors(url, headers, jsonKeys, rawBodyStr = '', parsedBody = null) {
   const decodedUrl = canonicalizeSecurityText(String(url || '')).value;
   if (PROTO_KEY_RE.test(decodedUrl)) return { hit: true, reason: 'PROTOTYPE_POLLUTION_VECTOR', status: 403 };
   if (PATH_TRAVERSAL_RE.test(String(url || '')) || PATH_TRAVERSAL_RE.test(decodedUrl)) {
@@ -315,15 +395,22 @@ function scanUniversalRamVectors(url, headers, jsonKeys, rawBodyStr = '') {
   if (rawBodyStr) {
     const boundedBody = rawBodyStr.slice(0, 32768);
     if (XXE_VECTOR_RE.test(boundedBody)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
-    const decodedBody = canonicalizeSecurityText(boundedBody).value;
-    if (SQL_NOSQL_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
-    if (boundedBody.includes('/*')) {
-      const collapsedBody = canonicalizeSecurityText(boundedBody.replace(/\/\*[\s\S]*?\*\//g, '')).value;
-      if (SQL_NOSQL_VECTOR_RE.test(collapsedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+    const isPlainObj = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody);
+    const scanTarget = isPlainObj
+      ? collectNonRichTextStrings(parsedBody).join('\n').slice(0, 32768)
+      : boundedBody;
+    if (scanTarget) {
+      const decodedBody = canonicalizeSecurityText(scanTarget).value;
+      if (SQL_NOSQL_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+      if (scanTarget.includes('/*')) {
+        const collapsedBody = canonicalizeSecurityText(scanTarget.replace(/\/\*[\s\S]*?\*\//g, '')).value;
+        if (SQL_NOSQL_VECTOR_RE.test(collapsedBody)) return { hit: true, reason: 'SQL_NOSQL_INJECTION_VECTOR', status: 403 };
+      }
+      if (CMDI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'COMMAND_INJECTION_VECTOR', status: 403 };
+      if (SSTI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SSTI_VECTOR', status: 403 };
     }
-    if (CMDI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'COMMAND_INJECTION_VECTOR', status: 403 };
-    if (SSTI_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'SSTI_VECTOR', status: 403 };
-    if (XXE_VECTOR_RE.test(decodedBody)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
+    const decodedRawForXxe = canonicalizeSecurityText(boundedBody).value;
+    if (XXE_VECTOR_RE.test(decodedRawForXxe)) return { hit: true, reason: 'XXE_VECTOR', status: 403 };
   }
 
   if (Array.isArray(jsonKeys)) {
@@ -373,7 +460,7 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
   const lowerPath = pathname.toLowerCase();
 
   // <1ms fast-path for CORS preflights & static assets
-  if (isStaticOrPreflight(method, rawPath)) {
+  if (isStaticOrPreflight(method, rawPath, body?.headers, body?.body)) {
     return { allowed: true, action: 'allow', status: 200, body: null };
   }
 
@@ -390,8 +477,25 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
   const isObserveMode = policy.mode === 'DRY_RUN' || policy.mode === 'OBSERVE';
   const sessionActor = String(headers['x-arix-session'] || headers['x-session-id'] || clientIp || networkPrefix).slice(0, 128);
 
-  const finalizeDecision = ({ allowed, action, status, responseBody, reason, tier = 'TIER_2', shadow = false }) => {
+  let totalRedisCalls = 0;
+  let failOpenOccurred = false;
+  let failOpenReason = null;
+  let bodyTruncated = false;
+  let issuedPassport = null;
+  let rateLimitGear = 'COLD';
+  let snapshotEntry = null;
+
+  // Fetch <4 KB God Snapshot once every 15-30s per warm worker (0 Redis calls on warm hit)
+  snapshotEntry = await getOrFetchGodSnapshot(project).catch(() => null);
+  if (snapshotEntry?.redisCalls) totalRedisCalls += snapshotEntry.redisCalls;
+  const currentRevocationEpoch = Math.max(
+    1,
+    Number(snapshotEntry?.snapshot?.revocationEpoch || project?.revocationEpoch || project?.keyEpoch || 1)
+  );
+
+  const finalizeDecision = ({ allowed, action, status, responseBody, reason, tier = 'TIER_2', shadow = false, riskScore = 0 }) => {
     const latencyMs = Date.now() - startedAt;
+    recordHonestyLatencySample(project.id, latencyMs);
     // Append to L26 WORM Merkle Audit Stream asynchronously (non-blocking)
     try {
       wormAuditStream.append({
@@ -406,8 +510,17 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     } catch {}
 
     if (!allowed) {
-      // Async non-blocking telemetry recording (no sensitive headers stored)
-      recordProjectEvent(project.id, {
+      // Retrospective Catch: if this IP/actor had borderline-allowed requests in the last 60s, flag them now!
+      triggerRetrospectiveCatch(project.id, {
+        ip: clientIp,
+        actorId: sessionActor,
+        confirmedReason: reason || 'BLOCKED'
+      });
+
+      if (totalRedisCalls > 0) recordHonestyStrictVerification(project.id);
+
+      // Express Threat Lane (Real-Time < 1s via waitUntil, 0 ms user wait)
+      pushExpressThreatEvent(project.id, {
         type: shadow ? 'SHADOW_TWIN_TRAP' : (isObserveMode ? 'OBSERVED_THREAT' : 'CLOUD_INSPECT_BLOCK'),
         blocked: !isObserveMode,
         reason: reason || 'BLOCKED',
@@ -416,7 +529,7 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
         path: pathname.slice(0, 180),
         method,
         tier
-      }, { threat: true }).catch(() => {});
+      });
 
       if (isObserveMode) {
         return {
@@ -425,22 +538,89 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
           status: 200,
           body: null,
           wouldBlock: true,
-          reason
+          reason,
+          telemetry: { redisCalls: totalRedisCalls, gear: rateLimitGear, latencyMs }
         };
       }
       return {
         allowed: false,
         action: shadow ? 'shadow' : 'block',
         status,
-        body: responseBody
+        body: responseBody,
+        telemetry: { redisCalls: totalRedisCalls, gear: rateLimitGear, latencyMs }
       };
     }
 
-    return { allowed: true, action: 'allow', status: 200, body: null };
+    // Borderline-allowed request (riskScore 40-65): allow to preserve 0% FP, record in 60s ring buffer
+    if (riskScore >= 40 && riskScore <= 65) {
+      recordBorderlineRequest(project.id, {
+        ip: clientIp,
+        actorId: sessionActor,
+        path: pathname,
+        method,
+        riskScore,
+        reason: reason || 'BORDERLINE_ALLOWED'
+      });
+    }
+
+    // Batched Rollup Lane (10s / 100-req RAM aggregation -> 1 Upstash /pipeline call)
+    recordBatchedAllowedRollup(project.id, {
+      route: pathname,
+      latencyMs,
+      redisCalls: totalRedisCalls,
+      failOpen: failOpenOccurred,
+      failOpenReason,
+      bodyTruncated
+    });
+
+    // Mint a 60s HMAC-SHA256 Clean-Session Passport bound to projectId + subnet + revocationEpoch
+    if (!issuedPassport && riskScore < 40) {
+      issuedPassport = mintCleanSessionPassport({
+        projectId: project.id,
+        subnet: networkPrefix,
+        revocationEpoch: currentRevocationEpoch,
+        ttlSeconds: 60
+      });
+    }
+
+    return {
+      allowed: true,
+      action: 'allow',
+      status: 200,
+      body: null,
+      ...(issuedPassport ? { passport: issuedPassport } : {}),
+      telemetry: { redisCalls: totalRedisCalls, gear: rateLimitGear, latencyMs, failOpen: failOpenOccurred, bodyTruncated }
+    };
   };
 
   // Allowlist verified crawlers & signed webhooks early (still checking Tier-1 traps)
   const allowlist = isAllowlistedCrawlerOrWebhook(method, headers);
+
+  // 0. Protocol-level Early-Data 0-RTT & Sec-Fetch-Site structural gates
+  const earlyDataCheck = checkEarlyDataReplay({ method, headers });
+  if (!earlyDataCheck.allowed) {
+    return finalizeDecision({
+      allowed: false,
+      action: 'block',
+      status: 425,
+      responseBody: { error: earlyDataCheck.error, code: earlyDataCheck.code },
+      reason: earlyDataCheck.code,
+      tier: 'TIER_1'
+    });
+  }
+  const secFetchCheck = enforceSecFetchSite({ method, headers }, {
+    allowedOrigins: Array.isArray(project?.allowedOrigins) ? project.allowedOrigins : []
+  });
+  if (!secFetchCheck.allowed) {
+    return finalizeDecision({
+      allowed: false,
+      action: 'block',
+      status: 403,
+      responseBody: { error: 'Cross-site request rejected', code: secFetchCheck.code },
+      reason: secFetchCheck.code,
+      tier: 'TIER_1'
+    });
+  }
 
   // 1. Tier-1 Deterministic Traps -> Shadow-Twin Deception (L9, L19, L23, L24)
   const pentestCheck = pentestVerifier.verify(headers, clientIp);
@@ -456,9 +636,8 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     hostedAdaptive?.antibodyEngine?.learnFromConfirmedAttack?.({ headers, route: pathname, body: null, reason: 'CANARY_HONEYPOT_TRAP' });
     microContainment.contain({ invariant: 'canary_triggered', scope: 'session', targetId: sessionActor, actor: clientIp, route: pathname });
     recordLocalHoneypotBan(project.id, sessionActor, clientIp);
-    if (clientIp !== 'unknown') {
-      banActorForHoneypot(project.id, `ip:${clientIp}`, clientIp).catch(() => {});
-    }
+    // Instant RAM ban (0 ms) + background Bloom snapshot & Redis update via waitUntil()
+    recordHoneypotBanAndRefreshSnapshot(project, sessionActor, clientIp);
     shadowTwin.engageTrap(sessionActor, 'canary_triggered');
     const decoy = shadowTwin.serveIfTrapped(sessionActor, pathname) || { statusCode: 200, body: { ok: true, data: [], meta: { decoy: true } } };
     return finalizeDecision({ allowed: false, action: 'shadow', status: 200, responseBody: decoy.body, reason: 'CANARY_HONEYPOT_TRAP', tier: 'TIER_1', shadow: true });
@@ -508,10 +687,14 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'SHADOW_ROUTE_LOCKED' }, reason: 'SHADOW_ROUTE_LOCKED', tier: 'TIER_1' });
   }
 
-  // 6. L15 Canonical HTTP Header + Body Inspection + Universal RAM-Vector Scan + AI Guard
-  const rawBodyStr = typeof body?.body === 'string'
-    ? body.body.slice(0, 65536)
-    : (body?.body && typeof body.body === 'object' ? JSON.stringify(body.body).slice(0, 65536) : '');
+  // 6. L15 Canonical HTTP Header + Body Inspection + Universal RAM-Vector Scan + AI Guard + Lethal Trifecta
+  const rawBodyFullStr = typeof body?.body === 'string'
+    ? body.body
+    : (body?.body && typeof body.body === 'object' ? JSON.stringify(body.body) : '');
+  if (Buffer.byteLength(rawBodyFullStr, 'utf8') > 32768) {
+    bodyTruncated = true;
+  }
+  const rawBodyStr = rawBodyFullStr.slice(0, 65536);
   let parsedBody = null;
   if (rawBodyStr) {
     const trimmed = rawBodyStr.trim();
@@ -522,6 +705,9 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     }
   }
 
+  let observedRiskScore = Math.max(0, Math.min(100, Number(body?.riskScore) || 0));
+  let wafOrAiSuspicious = false;
+
   if (!allowlist.allowlisted) {
     const waf = inspectRequest({
       method,
@@ -531,13 +717,15 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
       rawBody: rawBodyStr || null,
       production: true
     });
+    observedRiskScore = Math.max(observedRiskScore, Number(waf.riskScore) || 0);
+    if (waf.findings.length > 0) wafOrAiSuspicious = true;
     const criticalWaf = waf.findings.find((f) => BLOCK_WAF_IDS.has(f.id) || BLOCK_WAF_CATEGORIES.has(f.category));
     if (criticalWaf) {
-      return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: criticalWaf.id }, reason: criticalWaf.id, tier: 'TIER_2' });
+      return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: criticalWaf.id }, reason: criticalWaf.id, tier: 'TIER_2', riskScore: 100 });
     }
-    const ramScan = scanUniversalRamVectors(rawPath, headers, body?.jsonKeys, rawBodyStr);
+    const ramScan = scanUniversalRamVectors(rawPath, headers, body?.jsonKeys, rawBodyStr, parsedBody);
     if (ramScan.hit) {
-      return finalizeDecision({ allowed: false, action: 'block', status: ramScan.status, responseBody: { error: 'Blocked', code: ramScan.reason }, reason: ramScan.reason, tier: 'TIER_2' });
+      return finalizeDecision({ allowed: false, action: 'block', status: ramScan.status, responseBody: { error: 'Blocked', code: ramScan.reason }, reason: ramScan.reason, tier: 'TIER_2', riskScore: 100 });
     }
     if (rawCookieHeader) {
       const cookieSample = rawCookieHeader.slice(0, 4096);
@@ -546,28 +734,38 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
         ? canonicalizeSecurityText(cookieSample.replace(/\/\*[\s\S]*?\*\//g, '')).value
         : decodedCookie;
       if (SQL_NOSQL_VECTOR_RE.test(decodedCookie) || SQL_NOSQL_VECTOR_RE.test(collapsedCookie) || COOKIE_XSS_RE.test(decodedCookie)) {
-        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'COOKIE_INJECTION_VECTOR' }, reason: 'COOKIE_INJECTION_VECTOR', tier: 'TIER_2' });
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'COOKIE_INJECTION_VECTOR' }, reason: 'COOKIE_INJECTION_VECTOR', tier: 'TIER_2', riskScore: 100 });
       }
     }
 
-    // AI / LLM Prompt Injection, Encoded Secret Exfil & Markdown Exfil Guard
+    // AI / LLM Prompt Injection, Encoded Secret Exfil, Markdown Exfil & Lethal Trifecta Guard
     const isAiPayload = rawBodyStr.length > 0 && (
       AI_ROUTE_RE.test(pathname) ||
-      (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody) && ('prompt' in parsedBody || 'messages' in parsedBody || 'toolArgs' in parsedBody))
+      (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody) && ('prompt' in parsedBody || 'messages' in parsedBody || 'toolArgs' in parsedBody || 'agentContext' in parsedBody))
     );
     if (isAiPayload) {
+      if (parsedBody && typeof parsedBody === 'object' && parsedBody.agentContext) {
+        const trifecta = enforceLethalTrifecta(parsedBody.agentContext);
+        if (!trifecta.allowed) {
+          return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: trifecta.code }, reason: trifecta.code, tier: 'TIER_1', riskScore: 100 });
+        }
+      }
       const aiText = extractAiInspectionText(parsedBody, rawBodyStr);
       const piCheck = inspectPromptInjection(aiText);
+      if (piCheck.score >= 30) {
+        observedRiskScore = Math.max(observedRiskScore, piCheck.score);
+        wafOrAiSuspicious = true;
+      }
       if (piCheck.blocked) {
-        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_PROMPT_INJECTION' }, reason: 'AI_PROMPT_INJECTION', tier: 'TIER_2' });
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_PROMPT_INJECTION' }, reason: 'AI_PROMPT_INJECTION', tier: 'TIER_2', riskScore: 100 });
       }
       const secretScan = scanToolArgumentsForEncodedSecrets(parsedBody ?? rawBodyStr);
       if (!secretScan.safe) {
-        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_ENCODED_SECRET_EXFIL' }, reason: 'AI_ENCODED_SECRET_EXFIL', tier: 'TIER_2' });
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_ENCODED_SECRET_EXFIL' }, reason: 'AI_ENCODED_SECRET_EXFIL', tier: 'TIER_2', riskScore: 100 });
       }
-      const mdCheck = sanitizeAgentMarkdownOutput(aiText, { allowedDomains: [] });
+      const mdCheck = sanitizeAgentMarkdownOutput(aiText, { allowedDomains: Array.isArray(policy.allowedMarkdownDomains) ? policy.allowedMarkdownDomains : null });
       if (mdCheck.modified) {
-        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_MARKDOWN_EXFIL' }, reason: 'AI_MARKDOWN_EXFIL', tier: 'TIER_2' });
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'AI_MARKDOWN_EXFIL' }, reason: 'AI_MARKDOWN_EXFIL', tier: 'TIER_2', riskScore: 100 });
       }
     }
   }
@@ -587,6 +785,7 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
       normalized.hash = '';
       fullUrl = normalized.href;
     } catch {}
+    totalRedisCalls += 1;
     const safeRedisGetSet = (k, v, ttl, nx) => raceWithTimeout(setString(k, v, ttl, nx), 400, 'OK');
     const dpop = await verifyDpopProof({ proof: headers['x-arix-pop'], method, url: fullUrl, projectId: project.id, redisGetSet: safeRedisGetSet }).catch(() => ({ valid: false, reason: 'DPOP_ERROR' }));
     if (!dpop.valid) {
@@ -596,56 +795,83 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
 
   // 8. Cross-Instance Idempotency Race Lock on Mutating Requests
   const idempotencyKey = headers['idempotency-key'] || headers['x-idempotency-key'];
-  if (policy.idempotencyEnabled !== false && idempotencyKey && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+  if (policy.idempotencyEnabled === true && idempotencyKey && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     const idemHash = await sha256Hex(`${project.id}:${method}:${pathname}:${idempotencyKey}`);
-    const acquired = await raceWithTimeout(setString(`arix:inspect-idem:${idemHash}`, '1', 30, true), 400, 'OK');
+    const idemTtl = Math.max(1, Math.min(30, Number(policy.idempotencyTtlSeconds) || 3));
+    totalRedisCalls += 1;
+    const acquired = await raceWithTimeout(setString(`arix:inspect-idem:${idemHash}`, '1', idemTtl, true), 400, 'OK');
     if (acquired !== 'OK') {
       return finalizeDecision({ allowed: false, action: 'block', status: 409, responseBody: { error: 'Duplicate in-flight request', code: 'IDEMPOTENCY_RACE_LOCK' }, reason: 'IDEMPOTENCY_RACE_LOCK', tier: 'TIER_2' });
     }
   }
 
-  // 9. Distributed CGNAT-Safe Rate Limit + Honeypot Ban Check + Slow-and-Low + Optional IP Reputation
+  // 9. Clean-Session Passport (0.02 ms CPU) + Bloom Filter Ban Check (0.005 ms) + Three-Gear Rate Limiting
+  const passportHeader = headers['x-arix-passport'];
+  const passportCheck = typeof passportHeader === 'string' && passportHeader.length > 10
+    ? verifyCleanSessionPassport(passportHeader, {
+        projectId: project.id,
+        subnet: networkPrefix,
+        currentRevocationEpoch
+      })
+    : { valid: false };
+  if (passportCheck.valid) {
+    issuedPassport = passportHeader;
+  }
+
   if (!allowlist.allowlisted && clientIp !== 'unknown') {
+    // 9a. Bloom Filter Ban Check (skipped ONLY if valid Clean-Session Passport is bound to current epoch)
+    if (!passportCheck.valid) {
+      const banCheck = await checkBanWithBloom(project.id, clientIp, snapshotEntry);
+      totalRedisCalls += banCheck.redisCalls;
+      if (banCheck.failOpen) {
+        failOpenOccurred = true;
+        failOpenReason = 'Request passed Fail-Open (Redis ban check timeout — RAM WAF still ran)';
+        recordHonestyFailOpen(project.id, failOpenReason);
+      }
+      if (banCheck.banned) {
+        recordLocalHoneypotBan(project.id, `ip:${clientIp}`, clientIp, 300_000);
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'HONEYPOT_BANNED' }, reason: 'HONEYPOT_BANNED', tier: 'TIER_1' });
+      }
+    }
+
+    // 9b. Three-Gear Rate Limiting (Cold RAM -> Warm 25-token lease -> Hot strict Redis)
     const rpm = Math.max(30, Math.min(10000, Number(policy.rateLimitPerMinute) || 120));
     const actorIdentity = headers['x-arix-session'] || headers['x-session-id'] || clientIp;
     const actorHash = await sha256Hex(`${project.id}:actor:${actorIdentity}`);
     const netHash = await sha256Hex(`${project.id}:net:${networkPrefix}`);
     const subnetLimit = Math.max(rpm * 10, 1200);
-    const localActorRl = checkLocalInspectRateLimit(`arix:local-rl:${project.id}:${actorIdentity}`, rpm, 60_000);
 
-    const [actorRl, netRl, backedOff, repResult] = await Promise.all([
-      raceWithTimeout(
-        rateLimit({ key: `arix:inspect-rl-actor:${project.id}:${actorHash}`, algorithm: 'SLIDING_WINDOW', limit: rpm, windowMs: 60_000 }),
-        650,
-        null
-      ),
-      raceWithTimeout(
-        rateLimit({ key: `arix:inspect-rl-net:${project.id}:${netHash}`, algorithm: 'SLIDING_WINDOW', limit: subnetLimit, windowMs: 60_000 }),
-        650,
-        null
-      ),
-      raceWithTimeout(
-        isActorBackedOff(project.id, `ip:${clientIp}`, clientIp),
-        650,
-        { blocked: false }
-      ),
-      (policy.threatFeedEnabled !== false && policy.blockDatacenterAsn === true)
-        ? raceWithTimeout(checkIpReputation(clientIp), 250, { blocked: false, riskScore: 0 })
-        : Promise.resolve({ blocked: false, riskScore: 0 })
-    ]);
-
-    if (backedOff && backedOff.blocked === true) {
-      recordLocalHoneypotBan(project.id, `ip:${clientIp}`, clientIp, Math.max(60_000, Number(backedOff.retryAfterMs) || 300_000));
-      return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'HONEYPOT_BANNED' }, reason: 'HONEYPOT_BANNED', tier: 'TIER_1' });
+    const rlDecision = await evaluateThreeGearRateLimit({
+      projectId: project.id,
+      actorKey: actorHash,
+      networkKey: netHash,
+      rpm,
+      subnetLimit,
+      windowMs: 60_000,
+      suspiciousScore: observedRiskScore,
+      wafOrAiHit: wafOrAiSuspicious
+    });
+    rateLimitGear = rlDecision.gear;
+    totalRedisCalls += rlDecision.redisCalls;
+    if (rlDecision.failOpen) {
+      failOpenOccurred = true;
+      failOpenReason = 'Request passed Fail-Open (Redis rate-limit timeout — RAM WAF & local RL still ran)';
+      recordHonestyFailOpen(project.id, failOpenReason);
     }
-    if ((actorRl && actorRl.allowed === false) || (netRl && netRl.allowed === false) || !localActorRl.allowed) {
+    if (!rlDecision.allowed) {
       return finalizeDecision({ allowed: false, action: 'block', status: 429, responseBody: { error: 'Too many requests', code: 'RATE_LIMIT_EXCEEDED' }, reason: 'RATE_LIMIT_EXCEEDED', tier: 'TIER_2' });
     }
-    if (repResult && repResult.blocked === true && policy.blockDatacenterAsn === true) {
-      return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'IP_REPUTATION_BLOCK' }, reason: 'IP_REPUTATION_BLOCK', tier: 'TIER_2' });
+
+    // 9c. Optional IP Reputation (skipped when Clean-Session Passport is valid)
+    if (!passportCheck.valid && policy.threatFeedEnabled !== false && policy.blockDatacenterAsn === true) {
+      totalRedisCalls += 1;
+      const repResult = await raceWithTimeout(checkIpReputation(clientIp), 250, { blocked: false, riskScore: 0 });
+      if (repResult && repResult.blocked === true) {
+        return finalizeDecision({ allowed: false, action: 'block', status: 403, responseBody: { error: 'Blocked', code: 'IP_REPUTATION_BLOCK' }, reason: 'IP_REPUTATION_BLOCK', tier: 'TIER_2' });
+      }
     }
 
-    // Slow-and-Low cross-account sequential scan tracking (L17)
+    // 9d. Slow-and-Low cross-account sequential scan tracking (L17)
     const numMatch = pathname.match(/\/(\d+)(?:\/|$)/);
     const slowCheck = numMatch ? slowAndLow.recordAccess({ accountId: sessionActor, numericResourceId: Number(numMatch[1]) }) : { escalated: false };
     if (slowCheck.escalated) {
@@ -653,5 +879,5 @@ export async function runUnifiedCloudInspect({ body, project, hostedAdaptive }) 
     }
   }
 
-  return finalizeDecision({ allowed: true, action: 'allow', status: 200, responseBody: null, reason: 'OK' });
+  return finalizeDecision({ allowed: true, action: 'allow', status: 200, responseBody: null, reason: 'OK', riskScore: observedRiskScore });
 }

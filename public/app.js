@@ -171,9 +171,60 @@
     try {
       const account = await jsonFetch('/api/auth'); if (!account.authenticated) { location.href = '/developer'; return; } $('#dash-user').textContent = account.user.email; dashboardTotpEnabled = account.security?.totpEnabled === true; dashboardPasskeyRequired = !dashboardTotpEnabled && Array.isArray(account.security?.passkeys) && account.security.passkeys.length > 0;
       initializeAccountSecurity(account.security || {});
+      let lastLogSeq = null;
+      const renderGlassBox = (gb) => {
+        if (!gb || typeof gb !== 'object') return;
+        const ramEl = $('#honesty-ram-fast'); if (ramEl) ramEl.textContent = Number(gb.ramFastPathProtected || 0).toLocaleString();
+        const redisEl = $('#honesty-redis-strict'); if (redisEl) redisEl.textContent = Number(gb.redisStrictPathVerified || 0).toLocaleString();
+        const failEl = $('#honesty-fail-open'); if (failEl) failEl.textContent = Number(gb.failOpenDegraded || 0).toLocaleString();
+        const failDetail = $('#honesty-fail-open-detail'); if (failDetail) failDetail.textContent = `${Number(gb.failOpenDegraded || 0)} fail-opens · ${Number(gb.truncatedBodies || 0)} bodies truncated at 32 KB`;
+        const retroEl = $('#honesty-retro-count'); if (retroEl) retroEl.textContent = Number(gb.retrospectiveCatches || 0).toLocaleString();
+        const dropEl = $('#honesty-dropped-count'); if (dropEl) dropEl.textContent = Number(gb.droppedTelemetryEvents || 0).toLocaleString();
+        const integrityEl = $('#honesty-audit-integrity'); if (integrityEl) integrityEl.textContent = `Audit Integrity: ${gb.auditIntegrityLabel || '100% (0 dropped, 0 fail-opens)'}`;
+        const latPill = $('#honesty-latency-pill'); if (latPill && gb.liveLatencyMs) latPill.textContent = `p50: ${gb.liveLatencyMs.p50} ms · p95: ${gb.liveLatencyMs.p95} ms`;
+        const svg = $('#honesty-latency-sparkline');
+        if (svg && Array.isArray(gb.latencySparkline) && gb.latencySparkline.length > 0) {
+          const vals = gb.latencySparkline.map((p) => Number(p.p50 || 0));
+          const maxV = Math.max(10, ...vals);
+          const pts = vals.map((v, i) => {
+            const x = vals.length === 1 ? 120 : Math.round((i / (vals.length - 1)) * 236) + 2;
+            const y = Math.round(36 - (v / maxV) * 32);
+            return `${x},${y}`;
+          }).join(' ');
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+          line.setAttribute('fill', 'none');
+          line.setAttribute('stroke', '#10b981');
+          line.setAttribute('stroke-width', '2');
+          line.setAttribute('points', pts);
+          svg.replaceChildren(line);
+        }
+        const badgesEl = $('#honesty-badges');
+        if (badgesEl) {
+          badgesEl.textContent = Array.isArray(gb.badges) && gb.badges.length
+            ? gb.badges.map((b) => `[${b.timestamp}] ${b.message}`).join('\n')
+            : 'No fail-open or body-truncation events recorded.';
+        }
+        const retroAlertsEl = $('#honesty-retro-alerts');
+        if (retroAlertsEl) {
+          retroAlertsEl.textContent = Array.isArray(gb.retrospectiveAlerts) && gb.retrospectiveAlerts.length
+            ? gb.retrospectiveAlerts.map((a) => `[${a.timestamp}] ${a.message} (${a.method} ${a.path})`).join('\n')
+            : 'No retrospective catch alerts in the active window.';
+        }
+      };
       const poll = async () => {
-        const data = await jsonFetch('/api/telemetry'); $('#project-title').textContent = data.project.name; $('#project-origin').textContent = `${data.project.origin} · ${data.project.id}`; if (!originsDirty) syncOrigins(data.project);
+        const pollUrl = lastLogSeq !== null ? `/api/telemetry?seq=${encodeURIComponent(String(lastLogSeq))}` : '/api/telemetry';
+        const pollHeaders = lastLogSeq !== null ? { 'If-None-Match': `"${lastLogSeq}"` } : {};
+        const resp = await fetch(pollUrl, { credentials: 'same-origin', cache: 'no-store', headers: pollHeaders });
+        if (resp.status === 304) {
+          status.textContent = 'LIVE · 304 ZERO-WASTE'; status.classList.add('is-good'); status.classList.remove('is-danger');
+          return;
+        }
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `Request failed (${resp.status}).`);
+        if (Number.isFinite(Number(data.logSeq))) lastLogSeq = Number(data.logSeq);
+        $('#project-title').textContent = data.project.name; $('#project-origin').textContent = `${data.project.origin} · ${data.project.id}`; if (!originsDirty) syncOrigins(data.project);
         status.textContent = 'LIVE · 5S POLL'; status.classList.add('is-good'); status.classList.remove('is-danger');
+        renderGlassBox(data.glassBox || null);
         $('#metric-requests').textContent = Number(data.metrics.totalRequests || 0).toLocaleString(); $('#metric-blocked').textContent = Number(data.metrics.blockedAttacks || 0).toLocaleString(); $('#metric-trapped').textContent = Number(data.metrics.trappedHackers || 0).toLocaleString(); $('#metric-visitors').textContent = Number(data.metrics.activeVisitors || 0).toLocaleString(); $('#visitor-count').textContent = `${data.metrics.activeVisitors || 0} active`;
         const badgeInput = $('#trust-badge-snippet'); if (badgeInput && typeof data.trustBadge === 'string') badgeInput.value = data.trustBadge;
         if (data.keyBundle) {

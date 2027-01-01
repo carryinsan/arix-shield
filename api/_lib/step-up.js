@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getJson, getJsonOnce, setJson, setString, advanceWebAuthnCounter } from './redis.js';
 import { verifyPassword, sha256Hex } from './crypto-trap.js';
 import { decryptTotpSecret, matchTotpCounter } from './mfa.js';
@@ -68,4 +69,63 @@ export async function verifyStepUpCredentials({ ownerId, projectId, password, to
   }
   if (hasPasskeys) return { ok: false, status: 428, error: 'A passkey assertion is required for this sensitive action.', stepUpRequired: true, challengeType: 'passkey' };
   return { ok: true, user, factor: 'password' };
+}
+
+const HIGH_RISK_TRANSACTIONS = new Set(['payout', 'transfer', 'credential_change', 'password_change', 'admin_action', 'key_rotation']);
+
+/**
+ * Transaction-bound WebAuthn passkey step-up verifier.
+ * Binds the passkey challenge cryptographically to the specific transaction
+ * payload (payout, credential change, admin action) to defeat Tycoon 2FA AitM proxies.
+ */
+export function computeTransactionBindingHash(action, transactionData = {}) {
+  const canonical = JSON.stringify({ action: String(action || ''), data: transactionData || {} });
+  return createHash('sha256').update(canonical, 'utf8').digest('base64url');
+}
+
+export function requireTransactionPasskeyStepUp({
+  action = 'admin_action',
+  transactionData = {},
+  assertion = null,
+  credential = null,
+  expectedOrigin = '',
+  expectedRpId = ''
+} = {}) {
+  const normalizedAction = String(action || '').toLowerCase();
+  if (!HIGH_RISK_TRANSACTIONS.has(normalizedAction)) {
+    return Object.freeze({ verified: true, required: false, action: normalizedAction });
+  }
+  const expectedChallenge = computeTransactionBindingHash(normalizedAction, transactionData);
+  if (!assertion || !credential) {
+    return Object.freeze({
+      verified: false,
+      required: true,
+      code: 'PASSKEY_STEP_UP_REQUIRED',
+      action: normalizedAction,
+      transactionChallenge: expectedChallenge
+    });
+  }
+  const result = verifyWebAuthnAssertion({
+    credential,
+    assertion,
+    expectedChallenge,
+    expectedOrigin,
+    expectedRpId
+  });
+  if (!result?.verified) {
+    return Object.freeze({
+      verified: false,
+      required: true,
+      code: 'PASSKEY_TRANSACTION_BINDING_FAILED',
+      reason: result?.reason || 'INVALID_ASSERTION',
+      action: normalizedAction
+    });
+  }
+  return Object.freeze({
+    verified: true,
+    required: true,
+    action: normalizedAction,
+    transactionChallenge: expectedChallenge,
+    signCount: result.signCount
+  });
 }

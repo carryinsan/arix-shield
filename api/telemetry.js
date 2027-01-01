@@ -1,3 +1,5 @@
+import { invalidateProjectCache } from './_lib/cloud-inspect.js';
+import { getProjectLogSeq, getGlassBoxHonestySnapshot, invalidateGodSnapshot } from './_lib/edge-optimizer.js';
 import { runSelfRedTeamPulse } from './_lib/security-self-test.js';
 import { buildPhoenixContainmentUpdate, createCanaryKey } from './_lib/adaptive-defense.js';
 import { createCompatibleHandler } from './_lib/vercel-handler.js';
@@ -98,6 +100,8 @@ async function persistAuditedPolicyChange({ project, auth, previousPolicy, nextP
   project.policy = nextPolicy;
   project.updatedAt = new Date().toISOString();
   await setJson(`arix:project:${project.id}`, project);
+  invalidateProjectCache(project.id);
+  invalidateGodSnapshot(project.id);
   try {
     await recordAuditChainEvent(project.id, {
       type: auditType,
@@ -123,6 +127,24 @@ async function handler(req, res) {
 
     const { project, user } = auth;
     if (req.method === 'GET') {
+      // Zero-Waste Live Dashboard Refresh: check 1 tiny integer (arix:log-seq:{projectId}).
+      // If nothing changed, return 304 Not Modified (0 bytes, 0 extra reads).
+      const currentSeq = await getProjectLogSeq(project.id);
+      let requestedSeq = null;
+      try {
+        const parsedUrl = new URL(req.url || '/api/telemetry', 'https://arix-shield.vercel.app');
+        const qSeq = parsedUrl.searchParams.get('seq');
+        if (qSeq !== null && /^\d+$/.test(qSeq)) requestedSeq = Number(qSeq);
+      } catch {}
+      const ifNoneMatch = String(req.headers?.['if-none-match'] || '').replaceAll('"', '').trim();
+      if (requestedSeq === null && /^\d+$/.test(ifNoneMatch)) requestedSeq = Number(ifNoneMatch);
+      if (requestedSeq !== null && requestedSeq === currentSeq) {
+        res.statusCode = 304;
+        res.setHeader('ETag', '"' + currentSeq + '"');
+        res.setHeader('X-Arix-Log-Seq', String(currentSeq));
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.end();
+      }
       const snapshot = await getProjectDashboardSnapshot(project.id);
       const visitors = parseEvents(snapshot.visitors);
       const threats = parseEvents(snapshot.threats);
@@ -162,6 +184,8 @@ async function handler(req, res) {
 
       return sendJson(res, 200, {
         ok: true,
+        logSeq: currentSeq,
+        glassBox: getGlassBoxHonestySnapshot(project.id),
         project: {
           id: project.id,
           name: project.name,
@@ -217,7 +241,7 @@ async function handler(req, res) {
             oldBundleLastSeen: lastRaw ? Number(lastRaw) : null
           };
         })()
-      });
+      }, { ETag: '"' + currentSeq + '"', 'X-Arix-Log-Seq': String(currentSeq) });
     }
 
     if (!sameOriginRequest(req)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' });
@@ -397,6 +421,8 @@ async function handler(req, res) {
       project.allowedOrigins = nextOrigins.allowedOrigins;
       project.updatedAt = new Date().toISOString();
       await setJson(`arix:project:${project.id}`, project);
+  invalidateProjectCache(project.id);
+  invalidateGodSnapshot(project.id);
 
       return sendJson(res, 200, {
         ok: true,

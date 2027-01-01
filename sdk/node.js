@@ -1,7 +1,9 @@
 import { createAntibodyEngine, createSurgicalQuarantineEngine, createElasticBreathingShield, createZeroRedisPreFilter } from '../api/_lib/adaptive-defense.js';
 import { verifyInboundWebhook } from '../api/_lib/surface-guards.js';
 import { scanAndRedactPayload, scanAndRedactText } from '../api/_lib/dlp.js';
-import { acquireIdempotencyLock } from '../api/_lib/idempotency.js';
+import { acquireIdempotencyLock, acquireAtomicRaceLock } from '../api/_lib/idempotency.js';
+import { createEliteRuntimeBundle } from '../api/_lib/elite-runtime-bundle.js';
+import { applyDynamicSecurityHeaders, applyBrowserIsolationHeaders, checkEarlyDataReplay, enforceSecFetchSite } from '../api/_lib/http.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { sanitizeArixIdentity } from './identity.js';
 import { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature } from '../api/_lib/error-surface.js';
@@ -35,8 +37,14 @@ import {
   createPrototypeGuard,
   validateInboundContentEncoding,
   validateCanonicalHttpHeaders,
-  parseCanonicalJsonFrozen
+  parseCanonicalJsonFrozen,
+  parseCanonicalMultipartStrict,
+  assertSafeRealpath,
+  withFailClosedTransaction
 } from '../api/_lib/runtime-membrane.js';
+import { createMarkovTarpit, generateDecoySurface } from '../api/_lib/perimeter-layers.js';
+import { enforceAalDowngradeLock } from '../api/_lib/session.js';
+import { createGrpcGuard } from '../api/_lib/surface-guards.js';
 import {
   createSecretBroker,
   inspectDnsLookup,
@@ -287,15 +295,36 @@ export function createArixShield(options = {}) {
   const useGlobalRateLimit = options.globalRateLimit !== false && Boolean(endpoint);
   if (useGlobalRateLimit && !endpoint) throw new Error('globalRateLimit requires an ArixShield endpoint.');
   const localBlockCache = new Map();
+  const elite = options.eliteBundle || createEliteRuntimeBundle({ projectId: options.projectId || 'default', serverKey, mode, paranoiaLevel: options.paranoiaLevel, positiveContracts: options.positiveContracts, securityConfig: options.securityConfig, trustedBotKeys: options.trustedBotKeys, graphqlQuotaOptions: options.graphqlQuotaOptions, mcpOptions: options.mcpOptions, drrQuantum: options.drrQuantum, hardenedPrototypeLockdown: options.hardenedPrototypeLockdown === true });
   const rememberBlock = (key, milliseconds) => { localBlockCache.set(key, Date.now() + Math.max(1000, Math.min(30000, milliseconds || 3000))); if (localBlockCache.size > 10000) for (const [id, expires] of localBlockCache) if (expires <= Date.now()) localBlockCache.delete(id); };
 
-  return async function arixShieldMiddleware(req, res, next) {
+  async function arixShieldMiddleware(req, res, next) {
     const started = Date.now();
     const method = String(req.method || 'GET').toUpperCase();
     let url = String(req.originalUrl || req.url || '/');
     let pathname = normalizeSecurityPath(url);
     stripFingerprintHeaders(res);
     if (!pathname) return sendDecision(res, 400, { error: 'Invalid or ambiguous request path.' });
+    // P0: Strip untrusted internal Next.js/framework headers & reject forged subrequest bypasses (CVE-2025-29927)
+    const strippedHeaders = elite.stripUntrustedInternalHeaders(req.headers || {});
+    if (strippedHeaders.stripped.length > 0) {
+      for (const hName of strippedHeaders.stripped) { try { delete req.headers[hName]; } catch {} }
+      if (strippedHeaders.stripped.includes('x-middleware-subrequest')) {
+        void elite.recordThreat({ actorId: resolveClientIp(req, options) || 'anonymous', ip: resolveClientIp(req, options), path: pathname, method, riskScore: 95, reason: 'NEXTJS_MIDDLEWARE_SUBREQUEST_BYPASS' });
+        return sendDecision(res, 403, { error: 'Untrusted internal middleware header blocked.', code: 'NEXTJS_MIDDLEWARE_SUBREQUEST_BYPASS' });
+      }
+    }
+    // P0: Web Cache Deception delimiter check & dynamic no-store headers
+    if (elite.hasWebCacheDeceptionDelimiter(url)) {
+      void elite.recordThreat({ actorId: resolveClientIp(req, options) || 'anonymous', ip: resolveClientIp(req, options), path: pathname, method, riskScore: 85, reason: 'WEB_CACHE_DECEPTION_DELIMITER' });
+      return sendDecision(res, 400, { error: 'Ambiguous cache-deception path delimiter blocked.', code: 'WEB_CACHE_DECEPTION_DELIMITER' });
+    }
+    if (options.dynamicCacheNoStore !== false) {
+      applyDynamicSecurityHeaders(res, { trustedTypes: options.trustedTypesCsp === true, scriptNonce: options.scriptNonce || '' });
+    }
+    // Attach wired elite runtime bundle + DB RASP helpers
+    req.arixElite = elite;
+    req.arixDb = elite.db;
     if (options.hideProductionSurface !== false && shouldHideProductionSurface(pathname)) return sendDecision(res, 404, { error: 'Not found.' });
     if (!res.__arixErrorScrubWrapped && typeof res.end === 'function' && (options.scrubErrors === true || (options.scrubErrors !== false && process.env.NODE_ENV === 'production'))) {
       res.__arixErrorScrubWrapped = true;
@@ -388,13 +417,80 @@ export function createArixShield(options = {}) {
       if (!pathname) return sendDecision(res, 403, { error: 'Invalid resource path.' });
       try { req.query = Object.fromEntries(new URLSearchParams(url.split('?')[1] || '')); } catch { return sendDecision(res, 400, { error: 'Invalid query parameters.' }); }
     }
-    const inspection = inspectRequest({ method, url, headers: req.headers, rawHeaders: req.rawHeaders, httpVersion: req.httpVersion, body: workingBody, rawBody: rawBody || bodyBytes, contentLength: req.headers?.['content-length'], maxBodyBytes, maxLeafBytes: options.maxLeafBytes ?? 4096, maxRichTextLeafBytes: options.maxRichTextLeafBytes ?? 262144, allowSafeDottedKeys: options.allowSafeDottedKeys === true, allowedLongFields: options.allowedLongFields ?? [], allowedQueryArrayFields: arrayFields, production: process.env.NODE_ENV === 'production' });
-    if (inspection.findings.some((item) => ['HTTP_SMUGGLING_HEADERS', 'HTTP_HEADER_INJECTION', 'HTTP2_CONNECTION_SPECIFIC_HEADER', 'DUPLICATE_HEADER', 'JSON_DUPLICATE_KEY', 'HTTP_PARAMETER_POLLUTION', 'URL_PATH_NORMALIZATION', 'JSON_MALFORMED', 'XML_DTD_XXE'].includes(item.id))) return sendDecision(res, 400, { error: 'Request parser consistency check failed.' });
+    // P0: Parse-once canonical frozen body (anti-WAFFLED parity)
+    try {
+      const canonicalParsed = elite.parseOnceCanonicalBody({ rawBody: rawBody || bodyBytes, body: workingBody, contentType: req.headers?.['content-type'] || '' });
+      req.arixBody = canonicalParsed.value;
+    } catch (canonErr) {
+      void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 85, reason: canonErr?.code || 'CANONICAL_PARSE_FAILED' });
+      return sendDecision(res, 400, { error: 'Canonical request body parity check failed.', code: canonErr?.code || 'CANONICAL_PARSE_FAILED' });
+    }
+    // P0: Default-on Positive API Contracts before WAF (Tier 0) + Stability-gated Shadow Schema Learning
+    const matchedContract = elite.matchPositiveContract(method, pathname);
+    if (matchedContract) {
+      const contractCheck = matchedContract.check({ method, url, headers: req.headers, body: req.arixBody ?? workingBody, rawBody: rawBody || bodyBytes, params: req.params || {} });
+      if (!contractCheck.allowed) {
+        void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 80, reason: 'POSITIVE_CONTRACT_VIOLATION', findings: contractCheck.findings });
+        return sendDecision(res, contractCheck.status || 400, { error: 'Request violates compiled positive API contract.', findings: contractCheck.findings });
+      }
+    } else if (req.arixBody && typeof req.arixBody === 'object') {
+      elite.shadowSchemaLearner.observe({ method, path: pathname, body: req.arixBody, now: started });
+    }
+    // P0: RSC Flight payload inspection (CVE-2025-55182 / React2Shell)
+    if (req.headers?.['next-action'] || /text\/x-component/i.test(String(req.headers?.['content-type'] || ''))) {
+      const rscFindings = elite.inspectRscFlightPayload({ headers: req.headers, rawBody: rawBody || bodyBytes, body: workingBody });
+      if (rscFindings.length > 0 && mode !== 'DRY_RUN') {
+        void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 98, reason: 'RSC_FLIGHT_EXPLOIT', findings: rscFindings });
+        return sendDecision(res, 403, { error: 'Malicious React Server Components Flight payload blocked.', findings: rscFindings });
+      }
+    }
+    // P1: GraphQL per-resolver & alias/batch operation quotas
+    if (/\/graphql(?:\/|$)/i.test(pathname) && req.arixBody && typeof req.arixBody === 'object') {
+      const gqlCheck = elite.graphqlQuotaGuard.evaluate(req.arixBody);
+      if (!gqlCheck.allowed && mode !== 'DRY_RUN') {
+        void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 75, reason: gqlCheck.reason || 'GRAPHQL_QUOTA_EXCEEDED' });
+        return sendDecision(res, 429, { error: 'GraphQL per-resolver or batch operation quota exceeded.', code: gqlCheck.reason });
+      }
+    }
+    // P1: Uploaded file security inspection (image/zip/pdf/office) when binary upload present
+    const ctLower = String(req.headers?.['content-type'] || '').toLowerCase();
+    if (rawBody && rawBody.length > 0 && (ctLower.includes('application/pdf') || ctLower.includes('application/zip') || ctLower.startsWith('image/') || ctLower.includes('officedocument') || ctLower.includes('xml'))) {
+      const fileVerdict = elite.inspectUploadedFile(rawBody, { contentType: ctLower, filename: String(req.headers?.['x-file-name'] || '') });
+      if (!fileVerdict.allowed && mode !== 'DRY_RUN') {
+        void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: 90, reason: 'MALICIOUS_FILE_UPLOAD' });
+        return sendDecision(res, 400, { error: 'Uploaded file failed security inspection.', kind: fileVerdict.kind });
+      }
+    }
+    // P1: Disposable email classification on signup/register routes when enabled or policy requires
+    if (/\/(?:signup|register)(?:\/|$)/i.test(pathname) && req.arixBody && typeof req.arixBody.email === 'string') {
+      const emailClass = elite.classifyEmailAddress(req.arixBody.email);
+      req.arixEmailRisk = emailClass;
+      if (options.blockDisposableEmail === true && emailClass.disposable && mode !== 'DRY_RUN') {
+        return sendDecision(res, 400, { error: 'Disposable email addresses are not permitted.', code: 'DISPOSABLE_EMAIL_BLOCKED' });
+      }
+    }
+    // P1: Fair tenant DRR scheduler & runtime guard
+    const drrResult = elite.drrScheduler.schedule(tenantId || clientIp || 'anonymous', 1);
+    if (!drrResult.allowed && options.enforceDrr === true) {
+      return sendDecision(res, 429, { error: 'Tenant fair-scheduling burst budget exceeded.', code: 'DRR_QUOTA_EXCEEDED' });
+    }
+    // P1: AI Agent tempo & RFC 9421 cryptographic bot auth
+    const botSigHeader = req.headers?.['signature'] && req.headers?.['signature-input'];
+    if (botSigHeader) {
+      const rfc9421 = elite.verifyRfc9421BotSignature({ method, url, headers: req.headers });
+      req.arixVerifiedBot = rfc9421.verified ? rfc9421 : null;
+    }
+    req.arixAiTempo = elite.aiTempoDetector.record({ actorId: securityActor, userAgent: String(req.headers?.['user-agent'] || ''), path: pathname, now: started });
+    const inspection = inspectRequest({ method, url, headers: req.headers, rawHeaders: req.rawHeaders, httpVersion: req.httpVersion, body: workingBody, rawBody: rawBody || bodyBytes, contentLength: req.headers?.['content-length'], maxBodyBytes, maxLeafBytes: options.maxLeafBytes ?? 4096, maxRichTextLeafBytes: options.maxRichTextLeafBytes ?? 262144, allowSafeDottedKeys: options.allowSafeDottedKeys === true, allowedLongFields: options.allowedLongFields ?? [], allowedQueryArrayFields: arrayFields, paranoiaLevel: options.paranoiaLevel, executionPL: options.executionPL, blockingPL: options.blockingPL, scopedExclusions: options.scopedExclusions, isShadowOnboarding: options.isShadowOnboarding === true, production: process.env.NODE_ENV === 'production' });
+    const cgnatIdentity = elite.resolveCgnatSafeIdentityKey({ userId, dpopJkt: req.arixDpop?.jkt || '', sessionId: String(req.headers?.['x-session-id'] || ''), ip: clientIp });
+    req.arixCgnatIdentity = cgnatIdentity;
+    req.arixNormalizeError = elite.normalizeErrorOracleResponse;
+    if (inspection.findings.some((item) => ['HTTP_SMUGGLING_HEADERS', 'HTTP_HEADER_INJECTION', 'HTTP2_CONNECTION_SPECIFIC_HEADER', 'DUPLICATE_HEADER', 'JSON_DUPLICATE_KEY', 'JSON_CASE_COLLISION_KEY', 'NFKC_IDENTIFIER_MUTATION', 'HTTP_PARAMETER_POLLUTION', 'URL_PATH_NORMALIZATION', 'JSON_MALFORMED', 'XML_DTD_XXE', 'GRAPHQL_CIRCULAR_FRAGMENT', 'GRAPHQL_PROTOTYPE_ALIAS'].includes(item.id))) return sendDecision(res, 400, { error: 'Request parser consistency check failed.' });
     if (options.strictOpenApi === true && options.openapiDocument) {
       const valid = validateOpenApiRequest(options.openapiDocument, { method, url, headers: req.headers, body: workingBody });
       if (!valid.valid) return sendDecision(res, 400, { error: 'Request does not match the declared OpenAPI contract.' });
     }
-    const blockActor = identity === 'anonymous' && !userId ? `network:${localNetworkPrefix(clientIp)}` : securityActor;
+    const blockActor = identity === 'anonymous' && !userId ? cgnatIdentity.key : securityActor;
     const cacheKey = `${blockActor}:${method}:${pathname}`; const cachedUntil = localBlockCache.get(cacheKey) || 0;
     if (cachedUntil > Date.now()) return sendDecision(res, 429, { error: 'Request temporarily rate-limited by ArixShield.', retryAfterMs: cachedUntil - Date.now() });
     if (cachedUntil) localBlockCache.delete(cacheKey);
@@ -418,7 +514,8 @@ export function createArixShield(options = {}) {
         policyDegraded = true;
         res.setHeader?.('X-Arix-Degraded-Mode', 'lkg-policy-cache');
       } else {
-        const mustFailClosed = options.failClosedPolicy === true || (!safeReadMethod && options.failClosedPolicy !== false);
+        const routeFailPolicy = elite.resolveRouteFailurePolicy({ method, path: pathname, explicitFailClosed: options.failClosedPolicy });
+        const mustFailClosed = routeFailPolicy.failClosed;
         if (mustFailClosed) return sendDecision(res, 503, { error: 'ArixShield policy service is unavailable.' });
         policyDegraded = true;
         res.setHeader?.('X-Arix-Degraded-Mode', 'local-fallback');
@@ -557,10 +654,25 @@ export function createArixShield(options = {}) {
     const effectiveMode = policy.mode === 'DRY_RUN' || mode === 'DRY_RUN' ? 'DRY_RUN' : 'ENFORCE';
     const enforceableFindings = findings.filter((finding) => !['SHADOW_API', 'DLP', 'OBSERVED_RICH_TEXT'].includes(finding.category));
     if (enforceableFindings.length > 0 && effectiveMode === 'ENFORCE') {
-      const retry = findings.some((finding) => finding.category === 'RATE_LIMIT') ? (quota.retryAfterMs || 3000) : 0; if (retry) rememberBlock(cacheKey, retry);
-      if (endpoint) serverAction(endpoint, serverKey, { action: 'server-event', type: 'SDK_THREAT_BLOCK', blocked: true, path: pathname, method, riskScore: inspection.riskScore, findings: findings.slice(0, 20), userId: securityActor }).catch((error) => options.onTelemetryError?.(error));
-      if (retry) res.setHeader?.('Retry-After', String(Math.max(1, Math.ceil(retry / 1000))));
-      return sendDecision(res, findings.some((finding) => finding.category === 'RATE_LIMIT') ? 429 : 403, { error: 'Request blocked by ArixShield local policy.', riskScore: inspection.riskScore, findings: findings.slice(0, 20) });
+      const primaryRuleId = enforceableFindings[0]?.id || 'WAF_BLOCK';
+      const blockStatus = findings.some((finding) => finding.category === 'RATE_LIMIT') ? 429 : 403;
+      const registeredCanary = blockStatus !== 429 && elite.canaryRollbackController.getRuleState(primaryRuleId);
+      const canaryState = registeredCanary
+        ? elite.canaryRollbackController.recordOutcome(primaryRuleId, { authenticated: Boolean(userId), blocked: true, statusCode: blockStatus, now: Date.now() })
+        : { mode: 'ENFORCE' };
+      if (canaryState.mode !== 'SHADOW') {
+        const retry = findings.some((finding) => finding.category === 'RATE_LIMIT') ? (quota.retryAfterMs || 3000) : 0; if (retry) rememberBlock(cacheKey, retry);
+        if (endpoint) serverAction(endpoint, serverKey, { action: 'server-event', type: 'SDK_THREAT_BLOCK', blocked: true, path: pathname, method, riskScore: inspection.riskScore, findings: findings.slice(0, 20), userId: securityActor }).catch((error) => options.onTelemetryError?.(error));
+        void elite.recordThreat({ actorId: securityActor, ip: clientIp, path: pathname, method, riskScore: inspection.riskScore, findings: findings.slice(0, 20), reason: 'WAF_BLOCK' });
+        const burstVerdict = elite.mutationBurstDetector.record({ actorId: cgnatIdentity.key, method, route: pathname, statusCode: blockStatus, payload: rawBody ? rawBody.toString('utf8') : workingBody, findings: enforceableFindings, now: Date.now() });
+        if (burstVerdict.action === 'QUARANTINE_SHADOW_TWIN' && options.enableOracleDenial !== false) {
+          res.setHeader?.('X-Arix-Oracle-Mode', 'shadow-twin');
+          const synthStatus = burstVerdict.syntheticStatus === 200 ? 200 : 404;
+          return sendDecision(res, synthStatus, synthStatus === 200 ? { ok: true, items: [] } : { error: 'Not found.' });
+        }
+        if (retry) res.setHeader?.('Retry-After', String(Math.max(1, Math.ceil(retry / 1000))));
+        return sendDecision(res, blockStatus, { error: 'Request blocked by ArixShield local policy.', riskScore: inspection.riskScore, findings: findings.slice(0, 20) });
+      }
     }
 
     let concurrencyLease = null;
@@ -630,7 +742,9 @@ export function createArixShield(options = {}) {
       }
       return next();
     });
-  };
+  }
+  arixShieldMiddleware.elite = elite;
+  return arixShieldMiddleware;
 }
 
 export async function reportEvent({ endpoint, serverKey, type = 'APP_EVENT', path = '/', method = 'GET', blocked = false, riskScore = 0, findings = [], userId = 'anonymous' }) {
@@ -760,6 +874,13 @@ export function arixProtect(options = {}) {
     assertAccountingConservation,
     quantizeResponseTiming,
     parseCanonicalJsonFrozen,
+    parseCanonicalMultipartStrict,
+    markovTarpit: createMarkovTarpit(),
+    generateDecoySurface,
+    enforceAalDowngradeLock,
+    assertSafeRealpath,
+    withFailClosedTransaction,
+    grpcGuard: createGrpcGuard(),
     validateCanonicalHttpHeaders,
     sealEastWestEnvelope,
     openEastWestEnvelope,
@@ -820,12 +941,36 @@ export function arixProtect(options = {}) {
         return;
       }
 
-      // L15: Canonical parse-once-and-freeze JSON guard (blocks duplicate keys, proto keys, lone surrogates, deep DoS)
+      // Browser Isolation (COOP/COEP/CORP) headers on every protected response
+      if (options.browserIsolation !== false) {
+        applyBrowserIsolationHeaders(res, { authenticated: Boolean(headers.authorization || headers.cookie) });
+      }
+      // HTTP/3 / TLS 1.3 0-RTT Early-Data replay gate (425 Too Early)
+      const earlyDataCheck = checkEarlyDataReplay(req);
+      if (!earlyDataCheck.allowed) {
+        res.statusCode = 425;
+        res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res.end?.(JSON.stringify({ error: earlyDataCheck.error, code: earlyDataCheck.code }));
+        return;
+      }
+      // Fetch Metadata Sec-Fetch-Site CSRF / XS-Leak gate
+      if (options.enforceSecFetchSite !== false) {
+        const secFetchCheck = enforceSecFetchSite(req, { allowedOrigins: options.allowedOrigins || [] });
+        if (!secFetchCheck.allowed) {
+          res.statusCode = 403;
+          res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+          res.end?.(JSON.stringify({ error: 'Cross-site request rejected.', code: secFetchCheck.code }));
+          return;
+        }
+      }
+      // L15: Canonical parse-once-and-freeze JSON & Multipart gate (WAFFLED Killer)
       const contentType = String(headers['content-type'] || '').toLowerCase();
-      const rawBodyText = Buffer.isBuffer(req.rawBody) ? req.rawBody.toString('utf8') : (typeof req.body === 'string' ? req.body : '');
+      const rawBodyBuf = Buffer.isBuffer(req.rawBody) ? req.rawBody : (typeof req.body === 'string' ? Buffer.from(req.body, 'utf8') : null);
+      const rawBodyText = rawBodyBuf ? rawBodyBuf.toString('utf8') : '';
       if (canonicalJson && rawBodyText && contentType.includes('json')) {
         try {
           req.arixCanonicalBody = parseCanonicalJsonFrozen(rawBodyText);
+          req.arixParsedBody = req.arixCanonicalBody;
         } catch (canonErr) {
           if (String(canonErr?.code || '').startsWith('ARIX_CANONICAL_')) {
             res.statusCode = 400;
@@ -833,6 +978,16 @@ export function arixProtect(options = {}) {
             res.end?.(JSON.stringify({ error: 'Canonical JSON invariant violated.', code: canonErr.code }));
             return;
           }
+        }
+      } else if (rawBodyBuf && contentType.startsWith('multipart/form-data')) {
+        try {
+          req.arixCanonicalMultipart = parseCanonicalMultipartStrict(headers['content-type'], rawBodyBuf);
+          req.arixParsedBody = req.arixCanonicalMultipart;
+        } catch (mpErr) {
+          res.statusCode = 400;
+          res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+          res.end?.(JSON.stringify({ error: 'Canonical multipart invariant violated.', code: mpErr?.code || 'ARIX_CANONICAL_MULTIPART_INVALID' }));
+          return;
         }
       }
 
@@ -974,7 +1129,8 @@ export function arixProtect(options = {}) {
           res.once('close', releaseSyncLock);
         }
 
-        lock = await acquireIdempotencyLock({
+        lock = await acquireAtomicRaceLock({
+          dbClient: options.dbClient || null,
           projectId: options.projectId || 'default',
           actorId,
           method,
@@ -1017,8 +1173,11 @@ export function arixProtect(options = {}) {
   }
 
   arixUniversalProtection.layers = layers;
+  arixUniversalProtection.elite = baseMiddleware.elite;
   return arixUniversalProtection;
 }
-export { scanAndRedactPayload, scanAndRedactText, acquireIdempotencyLock };
+export { scanAndRedactPayload, scanAndRedactText, acquireIdempotencyLock, acquireAtomicRaceLock, createEliteRuntimeBundle };
 
 export { shouldHideProductionSurface, stripFingerprintHeaders, scrubErrorResponse, containsLeakSignature };
+
+export { parseCanonicalJsonFrozen, parseCanonicalMultipartStrict, assertSafeRealpath, withFailClosedTransaction, createMarkovTarpit, generateDecoySurface, enforceAalDowngradeLock, createGrpcGuard, applyBrowserIsolationHeaders, checkEarlyDataReplay, enforceSecFetchSite };

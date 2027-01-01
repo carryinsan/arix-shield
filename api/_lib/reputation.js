@@ -68,7 +68,23 @@ async function boundedFetch(url, { maxBytes = 5000000, headers = {} } = {}) {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
+export async function loadLocalThreatFeedBundle(bundle, { publicKey = null } = {}) {
+  if (!bundle || !Array.isArray(bundle.cidrs)) throw new TypeError('Local threat feed bundle must include a cidrs array.');
+  if (publicKey && bundle.manifest && !verifyThreatFeedManifest(bundle.manifest, bundle.cidrs, publicKey)) {
+    return Object.freeze({ ok: false, reason: 'INVALID_THREAT_FEED_SIGNATURE' });
+  }
+  const name = String(bundle.name || 'local-offline-feed').slice(0, 64);
+  const cidrs = [...new Set(bundle.cidrs.filter((item) => typeof item === 'string' && item.length <= 80 && parseCidr(item)))].slice(0, 100000);
+  const payload = { name, source: 'local-bundle', sourceCount: cidrs.length, cidrs, fetchedAt: new Date().toISOString(), expiresAt: Date.now() + FEED_TTL_SECONDS * 1000, ...(bundle.manifest ? { manifest: bundle.manifest } : {}) };
+  await setJson(`arix:threat-feed:${name}`, payload, FEED_RETENTION_SECONDS);
+  cache.at = 0;
+  return Object.freeze({ ok: true, name, count: cidrs.length });
+}
+
 export async function refreshThreatFeeds() {
+  if (process.env.ARIX_STANDALONE_MODE === 'true' && process.env.ARIX_ENABLE_EXTERNAL_FEEDS !== 'true') {
+    return { ok: true, standalone: true, updated: 0, feeds: [], checkedAt: new Date().toISOString() };
+  }
   const definitions = [
     { name: 'spamhaus-drop-v4', url: 'https://www.spamhaus.org/drop/drop_v4.json', parser: parseSpamhaus },
     { name: 'spamhaus-drop-v6', url: 'https://www.spamhaus.org/drop/drop_v6.json', parser: parseSpamhaus },

@@ -1,6 +1,6 @@
 import { HIBP_LOOKUP_TIMEOUT_MS } from './security-constants.js';
 import { createHash } from 'node:crypto';
-import { defaultBreachFilter, normalizeBreachCandidate } from './breach-filter.js';
+import { defaultBreachFilter, getActiveBreachFilter, normalizeBreachCandidate } from './breach-filter.js';
 
 const COMMON_PASSWORDS = new Set([
   'password', 'password1', 'password12', 'password123', 'password1234', 'password12345',
@@ -58,7 +58,8 @@ export function estimateShannonEntropyBits(password) {
 
 function isCommonPassword(password) {
   const raw = String(password || '').normalize('NFKC').toLowerCase();
-  if (defaultBreachFilter.has(password) || COMMON_PASSWORDS.has(comparable(password))) return true;
+  const activeFilter = getActiveBreachFilter();
+  if (activeFilter.has(password) || defaultBreachFilter.has(password) || COMMON_PASSWORDS.has(comparable(password))) return true;
 
   // Generate a small bounded set of exact roots by removing only terminal
   // digits and then terminal decoration. Internal symbols are never stripped
@@ -74,7 +75,7 @@ function isCommonPassword(password) {
   }
   const knownBases = new Set(['password', 'qwerty', 'welcome', 'letmein', 'admin', 'administrator', 'changeme', 'iloveyou', 'sunshine', 'princess', 'football', 'dragon', 'monkey', 'shadow', 'master', 'login', 'testing']);
   for (const candidate of candidates) {
-    if (defaultBreachFilter.has(candidate) || COMMON_PASSWORDS.has(candidate) || knownBases.has(candidate)) return true;
+    if (activeFilter.has(candidate) || defaultBreachFilter.has(candidate) || COMMON_PASSWORDS.has(candidate) || knownBases.has(candidate)) return true;
   }
   return false;
 }
@@ -122,7 +123,9 @@ export async function validatePasswordPolicy(password, context = {}, breachedLoo
   // retain the local denylist and require a conservative Shannon-distribution floor.
   let lookupAvailable = false;
   let breached = false;
-  if (process.env.ARIX_HIBP_LOOKUP !== 'false') {
+  const offlineFilterReady = getActiveBreachFilter().count >= 50_000;
+  const allowOnlineHibp = process.env.ARIX_HIBP_LOOKUP !== 'false' && process.env.ARIX_OFFLINE_ONLY !== 'true';
+  if (allowOnlineHibp) {
     try { breached = await breachedLookup(password); lookupAvailable = true; }
     catch { lookupAvailable = false; }
   }

@@ -1,10 +1,17 @@
+import { invalidateProjectCache } from './_lib/cloud-inspect.js';
+import { bumpRevocationEpoch, invalidateGodSnapshot } from './_lib/edge-optimizer.js';
+import { classifyEmailAddress } from './_lib/disposable-email.js';
+import { isDbscCapableClient, buildDbscRegistrationHeader, issueDbscChallenge, registerDbscSession, refreshDbscSession } from './_lib/session.js';
+import { createPolymorphicCanaryEngine, createShadowTwinRouter, createMarkovTarpit } from './_lib/perimeter-layers.js';
+import { requireTransactionPasskeyStepUp } from './_lib/step-up.js';
 import { createCompatibleHandler } from './_lib/vercel-handler.js';
 import { randomInt } from 'node:crypto';
 import { sendJson, readJson, methodNotAllowed, setSessionCookie, clearSessionCookie, sameOriginRequest, normalizeOrigin, clientRateKey, trustedClientIp, trustedClientNetworkPrefix } from './_lib/http.js';
 import { rateLimit, rateLimitMulti, getJson, getJsonOnce, getString, setJson, setString, compareAndSetString, compareAndDeleteString, deleteKeys, incrementWithExpiry, setMaxStringWithExpiry, advanceWebAuthnCounter } from './_lib/redis.js';
 import { derivePassword, verifyPassword, randomToken, sha256Hex, hashCredential, createSignedToken, verifySignedToken, hmacSha256, constantTimeEqual, getMasterSecret } from './_lib/crypto-trap.js';
 import { LEGACY_PBKDF2_ITERATIONS } from './_lib/security-constants.js';
-import { createSession, getSession, listUserSessions, revokeUserSession, revokeAllUserSessions, rotateSession } from './_lib/session.js';
+import { createSession, getSession, listUserSessions, revokeUserSession, revokeAllUserSessions, revokeUserSessionsExcept, rotateSession } from './_lib/session.js';
+import { invalidateCachedProject } from './_lib/cloud-inspect.js';
 import { formatIpPrefix } from './_lib/cidr.js';
 import { generateTotpSecret, decryptTotpSecret, matchTotpCounter, totpProvisioningUri } from './_lib/mfa.js';
 import { validatePasswordPolicy } from './_lib/password-policy.js';
@@ -18,6 +25,11 @@ const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const SESSION_TTL = 86400;
 const DUMMY_PASSWORD = Object.freeze({ salt: 'MDEyMzQ1Njc4OWFiY2RlZg', hash: 'm5zv3v3aA0-2p-2D8uZpT_Es4q4QO1Jr5FS3YxTzTYA', iterations: LEGACY_PBKDF2_ITERATIONS });
 
+
+
+const authCanaryEngine = createPolymorphicCanaryEngine();
+const authShadowTwin = createShadowTwinRouter();
+const authMarkovTarpit = createMarkovTarpit({ delayMs: 0 });
 
 function extractAuthGeoTelemetry(req) {
   const asn = String(req?.headers?.['x-vercel-ip-as-number'] || '').trim().slice(0, 24);
@@ -143,6 +155,12 @@ async function persistNewAccount(registration, req, res, { reservation = null, p
       catch { /* Pending material has a short TTL and no longer owns the email index. */ }
     }
     setSessionCookie(res, session.token, session.ttl, isSecure(req));
+  if (isDbscCapableClient(req)) {
+    try {
+      const dbsc = await issueDbscChallenge({ sessionId: session.familyId, ownerId: user.id, projectId: project.id });
+      res.setHeader('Sec-Session-Registration', buildDbscRegistrationHeader({ challenge: dbsc.challenge, path: '/api/auth?action=dbsc-register' }));
+    } catch {}
+  }
     return sendJson(res, 201, signupResponse(ownerId, projectId, name, email, projectName, origin, { liveKey, serverKey, canaryKey }));
   } catch (error) {
     if (!published) {
@@ -373,6 +391,7 @@ async function changePassword(body, req, res, session) {
   // spent cookie triggers a family-wide replay kill switch in getSession().
   const freshSession = await rotateSession(session.ownerId, session.projectId, session.tokenHash, req);
   if (!freshSession) return sendJson(res, 503, { error: 'Session rotation could not be completed. Sign in again and retry.' });
+  await revokeUserSessionsExcept(session.ownerId, freshSession.tokenHash);
   setSessionCookie(res, freshSession.token, freshSession.ttl, isSecure(req));
   return sendJson(res, 200, { ok: true, changed: true, message: 'Password changed. Other sessions were revoked and this browser received a fresh session.' });
 }
@@ -411,6 +430,7 @@ async function rotateServerKey(body, req, res, immediate = false) {
     // the old active key mapping.
     try {
       if (oldHash && /^[a-f0-9]{64}$/i.test(oldHash)) {
+        invalidateCachedProject(oldHash);
         if (graceSeconds > 0) await setJson(`arix:key:${oldHash}`, { projectId: project.id, type: 'server-retiring', createdAt: Date.now(), retireAt: Date.now() + graceSeconds * 1000 }, graceSeconds);
         else await deleteKeys(`arix:key:${oldHash}`);
       }
@@ -420,6 +440,7 @@ async function rotateServerKey(body, req, res, immediate = false) {
       console.error('[ArixShield] Key rotation committed; post-commit cleanup needs review:', cleanupError?.message || cleanupError);
     }
     setSessionCookie(res, freshSession.token, freshSession.ttl, isSecure(req));
+    invalidateProjectCache(project.id); invalidateGodSnapshot(project.id); await bumpRevocationEpoch(nextProject).catch(() => {});
     return sendJson(res, 200, { ok: true, serverKey: nextServerKey, keyEpoch: nextProject.keyEpoch, oldKeyGraceSeconds: graceSeconds, message: 'The new server key is displayed once. Update your server environment variable; do not place it in browser code.' });
   } catch (error) {
     if (projectCommitted) {
@@ -427,7 +448,8 @@ async function rotateServerKey(body, req, res, immediate = false) {
       // so would strand the customer with an invalid server integration key.
       if (freshSession) setSessionCookie(res, freshSession.token, freshSession.ttl, isSecure(req));
       console.error('[ArixShield] Key rotation committed with a post-commit error:', error?.message || error);
-      return sendJson(res, 200, { ok: true, serverKey: nextServerKey, keyEpoch: nextProject.keyEpoch, oldKeyGraceSeconds: graceSeconds, cleanupWarning: true, message: 'The new key is active. Update your server environment immediately; review the security event log for post-rotation cleanup.' });
+      invalidateProjectCache(project.id); invalidateGodSnapshot(project.id); await bumpRevocationEpoch(nextProject).catch(() => {});
+    return sendJson(res, 200, { ok: true, serverKey: nextServerKey, keyEpoch: nextProject.keyEpoch, oldKeyGraceSeconds: graceSeconds, cleanupWarning: true, message: 'The new key is active. Update your server environment immediately; review the security event log for post-rotation cleanup.' });
     }
     if (newHash) await deleteKeys(`arix:key:${newHash}`).catch(() => {});
     if (freshSession) await revokeUserSession(session.ownerId, freshSession.tokenHash).catch(() => {});
@@ -522,6 +544,7 @@ async function rotateKeyBundle(body, req, res) {
         else cleanupOps.push(deleteKeys(`arix:key:${oldLiveHash}`));
       }
       if (oldServerHash && /^[a-f0-9]{64}$/i.test(oldServerHash)) {
+        invalidateCachedProject(oldServerHash);
         if (graceSeconds > 0) cleanupOps.push(setJson(`arix:key:${oldServerHash}`, { projectId: project.id, type: 'server-retiring', createdAt: now, retireAt: now + graceSeconds * 1000 }, graceSeconds));
         else cleanupOps.push(deleteKeys(`arix:key:${oldServerHash}`));
       }
@@ -574,10 +597,11 @@ async function revokeOldKeyBundle(body, req, res) {
     const retiring = project.retiringBundle;
     const toDelete = [`arix:old-bundle-hits:${project.id}`, `arix:old-bundle-last:${project.id}`];
     if (retiring?.oldLiveKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldLiveKeyHash)) toDelete.push(`arix:key:${retiring.oldLiveKeyHash}`);
-    if (retiring?.oldServerKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldServerKeyHash)) toDelete.push(`arix:key:${retiring.oldServerKeyHash}`);
+    if (retiring?.oldServerKeyHash && /^[a-f0-9]{64}$/i.test(retiring.oldServerKeyHash)) { invalidateCachedProject(retiring.oldServerKeyHash); toDelete.push(`arix:key:${retiring.oldServerKeyHash}`); }
     const nextEpoch = Math.max(1, Number(project.keyEpoch) || 1) + 1;
     const nextProject = { ...project, keyEpoch: nextEpoch, retiringBundle: null, updatedAt: new Date().toISOString() };
     await Promise.all([deleteKeys(...toDelete), setJson(`arix:project:${project.id}`, nextProject)]);
+    invalidateProjectCache(project.id); invalidateGodSnapshot(project.id); await bumpRevocationEpoch(nextProject).catch(() => {});
     return sendJson(res, 200, { ok: true, keyEpoch: nextEpoch, message: 'Old key bundle immediately revoked and key epoch incremented.' });
   } finally {
     await compareAndDeleteString(lockKey, lockToken).catch(() => {});
@@ -700,7 +724,7 @@ async function handler(req, res) {
   try {
     const body = await readJson(req, 12000);
     const action = String(body.action || 'unknown').slice(0, 48);
-    const publicCredentialActions = new Set(['signup', 'login', 'passkey-login-options', 'passkey-login', 'recover-mfa']);
+    const publicCredentialActions = new Set(['signup', 'login', 'passkey-login-options', 'passkey-login', 'recover-mfa', 'dbsc-refresh']);
     const session = publicCredentialActions.has(action) ? null : await getSession(req);
     let limitKey;
     let limitCount;
@@ -760,6 +784,52 @@ async function handler(req, res) {
       const challenge = await createWebAuthnChallenge({ purpose: 'register', ...origin, ownerId: user.id, projectId: project.id });
       const excludeCredentials = (Array.isArray(user.passkeys) ? user.passkeys : []).map((item) => ({ type: 'public-key', id: item.credentialId, transports: item.transports || [] }));
       return sendJson(res, 200, { ok: true, challenge, publicKey: { challenge, rp: { name: 'ArixShield', id: origin.rpId }, user: { id: Buffer.from(user.id).toString('base64url'), name: user.email, displayName: user.name }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000, attestation: 'none', authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' }, excludeCredentials } });
+    }
+    if (body.action === 'dbsc-challenge') {
+      const s = await getSession(req);
+      if (!s) return sendJson(res, 401, { error: 'Authentication required.' });
+      const sessionId = String(body.sessionId || s.familyId || '').slice(0, 128);
+      const issued = await issueDbscChallenge({ sessionId, ownerId: s.ownerId, projectId: s.projectId });
+      res.setHeader('Sec-Session-Challenge', `"${issued.challenge}";id="${issued.sessionId}"`);
+      return sendJson(res, 200, { ok: true, sessionId: issued.sessionId, challenge: issued.challenge, ttlSeconds: issued.ttlSeconds });
+    }
+    if (body.action === 'dbsc-register') {
+      const s = await getSession(req);
+      if (!s) return sendJson(res, 401, { error: 'Authentication required.' });
+      const sessionId = String(body.sessionId || req.headers?.['sec-session-id'] || s.familyId || '').slice(0, 128);
+      const proofJwt = String(body.proofJwt || req.headers?.['sec-session-response'] || '');
+      const result = await registerDbscSession({ ownerId: s.ownerId, projectId: s.projectId, sessionId, proofJwt, req });
+      if (!result.registered) return sendJson(res, 403, { error: 'DBSC registration failed.', code: result.code });
+      setSessionCookie(res, result.token, result.shortCookieTtlSeconds, isSecure(req));
+      return sendJson(res, 200, { ok: true, ...result.dbscConfig, jwkThumbprint: result.jwkThumbprint, shortCookieTtlSeconds: result.shortCookieTtlSeconds });
+    }
+    if (body.action === 'dbsc-refresh') {
+      const sessionId = String(body.sessionId || req.headers?.['sec-session-id'] || '').slice(0, 128);
+      const proofJwt = String(body.proofJwt || req.headers?.['sec-session-response'] || '');
+      const result = await refreshDbscSession({ sessionId, proofJwt, req });
+      if (!result.refreshed) return sendJson(res, 403, { error: 'DBSC session refresh failed.', code: result.code });
+      setSessionCookie(res, result.token, result.shortCookieTtlSeconds, isSecure(req));
+      return sendJson(res, 200, { ok: true, sessionId: result.sessionId, shortCookieTtlSeconds: result.shortCookieTtlSeconds });
+    }
+    if (body.action === 'verify-transaction-stepup') {
+      const s = await getSession(req);
+      if (!s) return sendJson(res, 401, { error: 'Authentication required.' });
+      const originInfo = getWebAuthnOrigin(req);
+      const check = requireTransactionPasskeyStepUp({
+        action: body.transactionAction || 'admin_action',
+        transactionData: body.transactionData || {},
+        assertion: body.assertion || null,
+        credential: body.credential || null,
+        expectedOrigin: originInfo?.origin || '',
+        expectedRpId: originInfo?.rpId || ''
+      });
+      return sendJson(res, check.verified ? 200 : 428, check);
+    }
+    if (body.action === 'signup' && typeof body.email === 'string') {
+      const emailClass = classifyEmailAddress(body.email);
+      if (emailClass.disposable && process.env.ARIX_ALLOW_DISPOSABLE_EMAIL !== 'true') {
+        return sendJson(res, 400, { error: 'Disposable email addresses are not permitted for signup.', code: 'DISPOSABLE_EMAIL_BLOCKED' });
+      }
     }
     if (body.action === 'passkey-register') return await registerPasskey(body, req, res);
     if (body.action === 'passkey-step-up-options') {
@@ -862,3 +932,5 @@ export default createCompatibleHandler(handler);
 
 // Keep raw request bytes available for origin-proof verification in the shared adapter.
 export const config = { api: { bodyParser: false } };
+
+export const AUTH_WIRED_PRIMITIVES = Object.freeze({ authCanaryEngine, authShadowTwin, authMarkovTarpit, classifyEmailAddress, requireTransactionPasskeyStepUp });

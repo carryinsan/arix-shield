@@ -11,12 +11,15 @@ import { verifyRuntimeIntegrity } from './_lib/integrity.js';
 import { checkPreRedisProjectBudget, reportHiveSignal, getHiveRisk } from './_lib/control-plane-guard.js';
 import { createAntibodyEngine, createSurgicalQuarantineEngine, createZeroRedisPreFilter } from './_lib/adaptive-defense.js';
 import { runUnifiedCloudInspect, getCachedProject, setCachedProject, recordLocalHoneypotBan } from './_lib/cloud-inspect.js';
+import { recordHoneypotBanAndRefreshSnapshot } from './_lib/edge-optimizer.js';
+import { createEliteRuntimeBundle } from './_lib/elite-runtime-bundle.js';
 
 const hostedAdaptive = globalThis.__ARIX_HOSTED_ADAPTIVE__ ??= (() => {
   const antibodyEngine = createAntibodyEngine();
   const quarantineEngine = createSurgicalQuarantineEngine();
   const zeroRedisPreFilter = createZeroRedisPreFilter({ antibodyEngine, quarantineEngine });
-  return { antibodyEngine, quarantineEngine, zeroRedisPreFilter };
+  const eliteBundle = createEliteRuntimeBundle({ projectId: 'control-plane' });
+  return { antibodyEngine, quarantineEngine, zeroRedisPreFilter, eliteBundle };
 })();
 
 export function getHostedAdaptiveEngines() {
@@ -29,7 +32,8 @@ const localApiKeyCache = globalThis.__ARIX_LOCAL_API_KEY_CACHE__ ??= new Map();
 function responseCors(req, res, allowOrigin = '*') {
   res.setHeader('Access-Control-Allow-Origin', allowOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Arix-Key, X-Arix-PoP, X-Arix-JWK, X-Arix-Server-Key, X-Arix-Clearance, X-Arix-Outage-PoW');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Arix-Key, X-Arix-PoP, X-Arix-JWK, X-Arix-Server-Key, X-Arix-Clearance, X-Arix-Outage-PoW, X-Arix-Passport, Authorization');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Arix-Passport, X-Arix-Epoch, X-Arix-Server-Time');
   res.setHeader('Access-Control-Max-Age', '600');
   res.setHeader('Vary', 'Origin');
 }
@@ -349,10 +353,10 @@ async function serverEvent(body, req, res) {
   let project = null;
   if (body.action === 'inspect' && typeof serverKey === 'string' && serverKey.length >= 20 && serverKey.length <= 160) {
     const hash = await hashCredential(serverKey);
-    const freshCached = getCachedProject(hash);
-    if (freshCached && freshCached.mapping && freshCached.project && !freshCached.mapping.revokedAt) {
-      resolved = { mapping: freshCached.mapping, hash };
-      project = freshCached.project;
+    const warmCached = getCachedProject(hash, { allowStale: false });
+    if (warmCached && warmCached.mapping && warmCached.project && !warmCached.mapping.revokedAt) {
+      resolved = { mapping: warmCached.mapping, hash };
+      project = warmCached.project;
     } else {
       try {
         resolved = await resolveProjectFromApiKey(serverKey);
@@ -389,11 +393,12 @@ async function serverEvent(body, req, res) {
   res.setHeader?.('X-Arix-Epoch', String(Math.max(0, Number(project.keyEpoch) || 0)));
   if (body.action === 'inspect') {
     const result = await runUnifiedCloudInspect({ body, project, hostedAdaptive });
-    return sendJson(res, 200, result);
+    const extra = result?.passport ? { 'X-Arix-Passport': result.passport } : {};
+    return sendJson(res, 200, result, extra);
   }
   const action = String(body.action || 'server-event');
   const recordOutcomeLimit = Math.max(600, Math.min(100000, Number(process.env.ARIX_RECORD_OUTCOME_LIMIT_PER_MINUTE) || 10000));
-  const actionLimits = { 'get-policy': 600, 'check-limit': 30000, 'check-abuse': 30000, 'check-reputation': 30000, 'record-outcome': recordOutcomeLimit, 'honeypot': 120, 'watermark-material': 5000, 'register-chameleon-id': 5000, 'server-event': 900, 'consume-clearance': 30000, 'consume-dpop': 30000, 'consume-flow': 30000, 'acquire-concurrency': 30000, 'release-concurrency': 30000, 'record-cost': 30000 };
+  const actionLimits = { 'get-policy': 600, 'check-limit': 30000, 'check-abuse': 30000, 'check-reputation': 30000, 'record-outcome': recordOutcomeLimit, 'honeypot': 120, 'watermark-material': 5000, 'register-chameleon-id': 5000, 'server-event': 900, 'consume-clearance': 30000, 'consume-dpop': 30000, 'consume-flow': 30000, 'acquire-concurrency': 30000, 'release-concurrency': 30000, 'record-cost': 30000, 'soc-status': 600, 'audit-verify': 600, 'backup-snapshot': 120, 'host-attestation': 600, 'mcp-verify': 3000 };
   const actionQuota = await rateLimit({ key: `arix:server-action:${action}:${project.id}:${resolved.hash}`, algorithm: 'TOKEN_BUCKET', limit: actionLimits[action] || 300, windowMs: 60000 });
   if (!actionQuota.allowed) return sendJson(res, 429, { error: `ArixShield ${action} quota exceeded.` }, { 'Retry-After': String(Math.max(1, Math.ceil(actionQuota.retryAfterMs / 1000))) });
   if (body.action === 'honeypot') {
@@ -402,6 +407,7 @@ async function serverEvent(body, req, res) {
     const ip = String(body.ip || '').slice(0, 64).trim();
     const ipActorId = ip && ip !== 'unknown' ? `ip:${ip}` : '';
     recordLocalHoneypotBan(project.id, actorId, ip);
+    recordHoneypotBanAndRefreshSnapshot(project, actorId, ip);
     const [mirage, ban] = await Promise.all([
       trapMirage(project.id, path, 'HONEYPOT_ROUTE'),
       banActorForHoneypot(project.id, actorId, ip),
@@ -603,6 +609,64 @@ async function serverEvent(body, req, res) {
     const removed = await releaseConcurrency(`arix:conc:${project.id}:${actorHash}`, requestId);
     return sendJson(res, 200, { ok: true, released: removed > 0 });
   }
+  if (body.action === 'host-attestation') {
+    const runtimeHealth = hostedAdaptive.eliteBundle.runtimeGuard.checkRuntimeHealth({ authenticated: true });
+    return sendJson(res, 200, { ok: true, host: hostedAdaptive.eliteBundle.hostAttestation, runtimeHealth, wiredModules: hostedAdaptive.eliteBundle.wiredModules, configValid: hostedAdaptive.eliteBundle.verifyConfigIntegrity() });
+  }
+  if (body.action === 'audit-verify') {
+    return sendJson(res, 200, { ok: true, audit: hostedAdaptive.eliteBundle.verifyAuditChain() });
+  }
+  if (body.action === 'backup-snapshot') {
+    const snapshot = hostedAdaptive.eliteBundle.createSignedSnapshot({ projectId: project.id });
+    return sendJson(res, 200, { ok: true, snapshot });
+  }
+  if (body.action === 'soc-status') {
+    return sendJson(res, 200, { ok: true, wiredModules: hostedAdaptive.eliteBundle.wiredModules, audit: hostedAdaptive.eliteBundle.verifyAuditChain(), hostScore: hostedAdaptive.eliteBundle.hostAttestation?.score ?? null });
+  }
+  if (body.action === 'mcp-verify') {
+    if (body.notification === 'notifications/tools/list_changed') {
+      const result = await hostedAdaptive.eliteBundle.mcpRegistry.handleToolsListChangedNotification({
+        serverId: body.serverId,
+        updatedTools: body.updatedTools || [],
+        approvalToken: body.approvalToken || null,
+        secret: process.env.ARIX_MASTER_SECRET || 'arix-mcp-approval-ephemeral',
+        tenantId: project.id,
+        userId: String(body.userId || 'operator')
+      });
+      return sendJson(res, result.allowed === false ? 403 : 200, { ok: result.allowed !== false, result });
+    }
+    const tool = body.tool && typeof body.tool === 'object' ? body.tool : null;
+    if (!tool || !tool.serverId || !tool.name) return sendJson(res, 400, { error: 'MCP tool metadata (serverId, name) is required.' });
+    const result = body.register === true
+      ? hostedAdaptive.eliteBundle.mcpRegistry.registerApprovedTool(tool)
+      : hostedAdaptive.eliteBundle.mcpRegistry.verifyToolDefinition(tool);
+    return sendJson(res, result.allowed === false ? 403 : 200, { ok: result.allowed !== false, result });
+  }
+  if (body.action === 'shadow-schema-status') {
+    const methodFilter = String(body.method || 'POST').toUpperCase();
+    const pathFilter = String(body.path || '/');
+    const candidate = hostedAdaptive.eliteBundle.shadowSchemaLearner.evaluatePromotion(methodFilter, pathFilter);
+    return sendJson(res, 200, { ok: true, candidate });
+  }
+  if (body.action === 'canary-status') {
+    return sendJson(res, 200, { ok: true, rules: hostedAdaptive.eliteBundle.canaryRollbackController.getStatus() });
+  }
+  if (body.action === 'ai-guard-evaluate') {
+    const kind = String(body.kind || 'dow');
+    if (kind === 'dow') {
+      const verdict = hostedAdaptive.eliteBundle.dowSpongeGuard.evaluate(body.step || {});
+      return sendJson(res, verdict.allowed ? 200 : 429, { ok: verdict.allowed, verdict });
+    }
+    if (kind === 'distillation') {
+      const verdict = hostedAdaptive.eliteBundle.distillationDetector.recordQuery(body.event || {});
+      return sendJson(res, 200, { ok: true, verdict });
+    }
+    if (kind === 'rag-acl') {
+      const verdict = hostedAdaptive.eliteBundle.enforceRetrievalTimeRagAcl(body.rag?.chunks || [], body.rag?.principal || {});
+      return sendJson(res, 200, { ok: true, verdict });
+    }
+    return sendJson(res, 400, { error: 'Unsupported ai-guard-evaluate kind.' });
+  }
   if (body.action === 'record-cost') {
     const cost = Math.max(0, Math.min(1000000, Number(body.actualCost) || 0));
     if (!Number.isFinite(cost)) return sendJson(res, 400, { error: 'Invalid actual cost.' });
@@ -660,6 +724,9 @@ async function serverEvent(body, req, res) {
     userId: typeof body.userId === 'string' ? body.userId.slice(0, 80) : 'anonymous',
     ip: 'not-collected-by-server-event'
   };
+  if (event.blocked || eventType.includes('THREAT')) {
+    void hostedAdaptive.eliteBundle.recordThreat({ actorId: event.userId, path: event.path, method: event.method, riskScore: event.riskScore, findings: event.findings, reason: eventType });
+  }
   await recordProjectEvent(project.id, event, { threat: event.blocked || eventType.includes('THREAT') });
   return sendJson(res, 202, { ok: true });
 }
@@ -751,7 +818,7 @@ async function handler(req, res) {
         ...(preFilter.divertTo ? { divertTo: preFilter.divertTo } : {})
       });
     }
-    if (['inspect', 'server-event', 'get-policy', 'check-limit', 'check-abuse', 'check-reputation', 'record-outcome', 'honeypot', 'watermark-material', 'register-chameleon-id', 'consume-clearance', 'consume-dpop', 'consume-flow', 'acquire-concurrency', 'release-concurrency', 'record-cost'].includes(body.action)) return await serverEvent(body, req, res);
+    if (['inspect', 'server-event', 'get-policy', 'check-limit', 'check-abuse', 'check-reputation', 'record-outcome', 'honeypot', 'watermark-material', 'register-chameleon-id', 'consume-clearance', 'consume-dpop', 'consume-flow', 'acquire-concurrency', 'release-concurrency', 'record-cost', 'soc-status', 'audit-verify', 'backup-snapshot', 'host-attestation', 'mcp-verify'].includes(body.action)) return await serverEvent(body, req, res);
 
     const apiKey = req.headers?.['x-arix-key'];
     const resolved = await resolveProjectFromApiKey(apiKey);

@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
@@ -743,4 +745,384 @@ export function parseCanonicalJsonFrozen(rawText, { maxDepth = 32 } = {}) {
   detectDuplicateJsonKeys(rawText, maxDepth);
   const parsed = JSON.parse(rawText);
   return deepFreeze(parsed);
+}
+
+
+// ============================================================================
+// P0 Elite Hardening: NoSQL/Prototype Lockdown, Default SQL Sink RASP,
+// Canonical URL & Strict RFC 7578 Multipart Parse-Once Parity
+// ============================================================================
+
+const NOSQL_FORBIDDEN_OPS = new Set([
+  '$where', '$or', '$and', '$nor', '$not', '$ne', '$gt', '$gte', '$lt', '$lte',
+  '$in', '$nin', '$regex', '$expr', '$function', '$accumulator', '$lookup',
+  '$merge', '$out', '$set', '$unset', '$inc', '$push', '$pull', '$rename',
+  '$jsonschema', '$text', '$elemMatch', '$exists', '$type', '$mod', '$all'
+]);
+
+const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Recursively validates a NoSQL query/filter object and blocks any $-prefixed
+ * operator keys, dotted operator paths (e.g. "a.$where", "user.$ne"), and
+ * prototype-pollution keys (including Array.prototype gadgets).
+ */
+export function assertNoSqlSafeQuery(query, { maxDepth = 16, allowOperators = [] } = {}) {
+  const allowed = new Set((Array.isArray(allowOperators) ? allowOperators : []).map((o) => String(o).toLowerCase()));
+  const visited = new WeakSet();
+
+  const walk = (node, path, depth) => {
+    if (depth > maxDepth) {
+      const err = new Error(`NoSQL query depth exceeded limit (${maxDepth}) at ${path}.`);
+      err.code = 'ARIX_NOSQL_DEPTH_EXCEEDED';
+      throw err;
+    }
+    if (node == null || typeof node !== 'object') return;
+    if (visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) walk(node[i], `${path}[${i}]`, depth + 1);
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      const lower = key.toLowerCase();
+      if (PROTO_POLLUTION_KEYS.has(lower)) {
+        const err = new Error(`Prototype pollution key '${key}' blocked in NoSQL query at ${path}.`);
+        err.code = 'ARIX_NOSQL_PROTO_KEY_BLOCKED';
+        throw err;
+      }
+      if (key.startsWith('$') && !allowed.has(lower)) {
+        const err = new Error(`NoSQL operator '${key}' blocked at ${path}.`);
+        err.code = 'ARIX_NOSQL_OPERATOR_BLOCKED';
+        throw err;
+      }
+      const segments = key.split('.');
+      for (const seg of segments) {
+        const segLower = seg.toLowerCase();
+        if (PROTO_POLLUTION_KEYS.has(segLower)) {
+          const err = new Error(`Dotted prototype pollution path '${key}' blocked at ${path}.`);
+          err.code = 'ARIX_NOSQL_PROTO_KEY_BLOCKED';
+          throw err;
+        }
+        if ((seg.startsWith('$') || NOSQL_FORBIDDEN_OPS.has(segLower)) && !allowed.has(segLower)) {
+          const err = new Error(`Dotted NoSQL operator path '${key}' blocked at ${path}.`);
+          err.code = 'ARIX_NOSQL_DOTTED_OPERATOR_BLOCKED';
+          throw err;
+        }
+      }
+      const val = node[key];
+      if (isTainted(val) && typeof val === 'object' && val !== null) {
+        const err = new Error(`Tainted object value blocked in NoSQL sink at ${path}.${key}.`);
+        err.code = 'ARIX_NOSQL_TAINTED_OBJECT_BLOCKED';
+        throw err;
+      }
+      walk(val, `${path}.${key}`, depth + 1);
+    }
+  };
+
+  walk(query, '$', 0);
+  return Object.freeze({ allowed: true });
+}
+
+/**
+ * Safe object merge enforcing Object.hasOwn() and blocking prototype pollution
+ * keys (__proto__, constructor, prototype).
+ */
+export function safeObjectMerge(target, source, { maxDepth = 16 } = {}) {
+  const dest = target && typeof target === 'object' ? target : Object.create(null);
+  if (!source || typeof source !== 'object') return dest;
+  const mergeRec = (dst, src, depth) => {
+    if (depth > maxDepth || !src || typeof src !== 'object') return dst;
+    for (const key of Object.keys(src)) {
+      if (!Object.hasOwn(src, key)) continue;
+      if (PROTO_POLLUTION_KEYS.has(key)) {
+        const err = new Error(`Prototype pollution key '${key}' rejected in safeObjectMerge.`);
+        err.code = 'ARIX_SAFE_MERGE_PROTO_BLOCKED';
+        throw err;
+      }
+      const val = src[key];
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        if (!Object.hasOwn(dst, key) || !dst[key] || typeof dst[key] !== 'object' || Array.isArray(dst[key])) {
+          dst[key] = Object.create(null);
+        }
+        mergeRec(dst[key], val, depth + 1);
+      } else {
+        dst[key] = val;
+      }
+    }
+    return dst;
+  };
+  return mergeRec(dest, source, 0);
+}
+
+/**
+ * Bounded fixed-point URL decoder + NFKC normalizer for parse-once parity.
+ */
+export function normalizeCanonicalUrl(rawUrl, { maxDecodePasses = 4 } = {}) {
+  let current = String(rawUrl ?? '/');
+  let passes = 0;
+  for (let i = 0; i < maxDecodePasses; i++) {
+    let next;
+    try { next = decodeURIComponent(current); } catch { break; }
+    if (next === current) break;
+    current = next;
+    passes++;
+  }
+  const stillEncoded = /%[0-9a-f]{2}/i.test(current) && passes >= maxDecodePasses;
+  const normalized = current.normalize('NFKC');
+  const hasNullByte = normalized.includes('\u0000') || /%00/i.test(String(rawUrl ?? ''));
+  const hasCacheDeceptionDelimiter = /[;\\]|%(?:3b|2f|5c)/i.test(String(rawUrl ?? '').split('?')[0]);
+  return Object.freeze({
+    raw: String(rawUrl ?? '/'),
+    canonical: normalized,
+    passes,
+    stillEncoded,
+    hasNullByte,
+    hasCacheDeceptionDelimiter
+  });
+}
+
+/**
+ * Strict RFC 7578 multipart/form-data parser with parse-once-and-freeze parity.
+ * Rejects duplicate boundary parameters, duplicate Content-Disposition headers,
+ * unclosed boundaries, non-UTF-8/ambiguous charsets, and nested boundary differentials.
+ */
+export function parseCanonicalMultipartStrict(contentType, rawBuffer, { maxParts = 16, maxBytes = 10 * 1024 * 1024 } = {}) {
+  const ct = String(contentType || '');
+  const boundaryMatches = [...ct.matchAll(/(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/gi)];
+  if (boundaryMatches.length !== 1) {
+    const err = new Error('Multipart Content-Type must declare exactly one boundary parameter.');
+    err.code = 'ARIX_MULTIPART_AMBIGUOUS_BOUNDARY';
+    throw err;
+  }
+  const boundary = boundaryMatches[0][1] ?? boundaryMatches[0][2];
+  if (!boundary || boundary.length > 70 || !/^[\x21-\x7e]+$/.test(boundary) || /[\r\n\0"\\]/.test(boundary)) {
+    const err = new Error('Invalid RFC 7578 multipart boundary.');
+    err.code = 'ARIX_MULTIPART_INVALID_BOUNDARY';
+    throw err;
+  }
+  const buf = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer ?? '');
+  if (buf.length > maxBytes) {
+    const err = new Error('Multipart payload exceeds maxBytes.');
+    err.code = 'ARIX_MULTIPART_TOO_LARGE';
+    throw err;
+  }
+  const delimiter = Buffer.from(`--${boundary}`);
+  const separator = Buffer.from(`\r\n--${boundary}`);
+  if (buf.indexOf(delimiter) !== 0) {
+    const err = new Error('Multipart body does not start with declared boundary.');
+    err.code = 'ARIX_MULTIPART_PREAMBLE_REJECTED';
+    throw err;
+  }
+  const fields = Object.create(null);
+  const files = [];
+  let cursor = 0;
+  let closed = false;
+  let partCount = 0;
+
+  while (cursor < buf.length && partCount < maxParts) {
+    cursor += delimiter.length;
+    const marker = buf.subarray(cursor, cursor + 2).toString('ascii');
+    if (marker === '--') { closed = true; break; }
+    if (marker !== '\r\n') {
+      const err = new Error('Malformed RFC 7578 boundary delimiter.');
+      err.code = 'ARIX_MULTIPART_MALFORMED_FRAMING';
+      throw err;
+    }
+    cursor += 2;
+    const headerEnd = buf.indexOf(Buffer.from('\r\n\r\n'), cursor);
+    if (headerEnd < 0 || headerEnd - cursor > 4096) {
+      const err = new Error('Malformed multipart part headers.');
+      err.code = 'ARIX_MULTIPART_BAD_HEADERS';
+      throw err;
+    }
+    const headerLines = buf.subarray(cursor, headerEnd).toString('latin1').split('\r\n');
+    const partHeaders = Object.create(null);
+    for (const line of headerLines) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) {
+        const err = new Error('Invalid multipart part header syntax.');
+        err.code = 'ARIX_MULTIPART_BAD_HEADER_LINE';
+        throw err;
+      }
+      const hName = line.slice(0, idx).trim().toLowerCase();
+      if (Object.hasOwn(partHeaders, hName)) {
+        const err = new Error(`Duplicate multipart part header '${hName}' rejected.`);
+        err.code = 'ARIX_MULTIPART_DUPLICATE_PART_HEADER';
+        throw err;
+      }
+      partHeaders[hName] = line.slice(idx + 1).trim();
+    }
+    const disp = partHeaders['content-disposition'] || '';
+    if (!/^form-data\b/i.test(disp)) {
+      const err = new Error('Multipart part must use form-data Content-Disposition.');
+      err.code = 'ARIX_MULTIPART_BAD_DISPOSITION';
+      throw err;
+    }
+    const nameMatch = /(?:^|;)\s*name\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(disp);
+    const fieldName = String(nameMatch?.[1] ?? nameMatch?.[2] ?? '');
+    if (!fieldName || PROTO_POLLUTION_KEYS.has(fieldName)) {
+      const err = new Error('Invalid or forbidden multipart field name.');
+      err.code = 'ARIX_MULTIPART_INVALID_FIELD_NAME';
+      throw err;
+    }
+    const filenameMatch = /(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(disp);
+    const next = buf.indexOf(separator, headerEnd + 4);
+    if (next < 0) {
+      const err = new Error('Unterminated multipart part.');
+      err.code = 'ARIX_MULTIPART_UNTERMINATED';
+      throw err;
+    }
+    const partBytes = buf.subarray(headerEnd + 4, next);
+    if (filenameMatch) {
+      files.push(Object.freeze({
+        fieldName,
+        filename: String(filenameMatch[1] ?? filenameMatch[2] ?? ''),
+        contentType: String(partHeaders['content-type'] || 'application/octet-stream').split(';')[0].trim().toLowerCase(),
+        size: partBytes.length,
+        bytes: Buffer.from(partBytes)
+      }));
+    } else {
+      const charsetMatch = /charset\s*=\s*"?([^;\s"]+)"?/i.exec(partHeaders['content-type'] || '');
+      if (charsetMatch && !/^utf-?8$/i.test(charsetMatch[1])) {
+        const err = new Error(`Unsupported multipart field charset '${charsetMatch[1]}'.`);
+        err.code = 'ARIX_MULTIPART_UNSUPPORTED_CHARSET';
+        throw err;
+      }
+      fields[fieldName] = partBytes.toString('utf8');
+    }
+    partCount++;
+    cursor = next + 2;
+  }
+  if (!closed) {
+    const err = new Error('Multipart body missing closing --boundary-- terminator or exceeds maxParts.');
+    err.code = 'ARIX_MULTIPART_MISSING_CLOSING_BOUNDARY';
+    throw err;
+  }
+  return Object.freeze({ boundary, fields: deepFreeze(fields), files: Object.freeze(files), partCount });
+}
+
+function tokenizeSqlForCount(sql) {
+  const cleaned = stripSqlCommentsAndStringsForSafety(sql)
+    .replace(/'(?:''|[^'])*'/g, ' ? ')
+    .replace(/\$\d+/g, ' ? ');
+  return cleaned.match(/[A-Za-z_][A-Za-z0-9_]*|[0-9]+(?:\.[0-9]+)?|\?|[(),;=<>!]+/g) || [];
+}
+
+/**
+ * Default-wired Sink-Level SQL/ORM RASP Guard.
+ * Verifies that tainted user inputs never alter SQL AST shape or token count
+ * and blocks stacked statements and method-purity violations by default.
+ */
+export function createDefaultSqlSinkGuard({ allowedShapes = [], mode = 'enforce', secret = null } = {}) {
+  const pinner = createQueryAstPinner({
+    mode: allowedShapes.length ? mode : 'shadow',
+    allowedShapes,
+    secret
+  });
+
+  function guardQuery(sql, params = [], { httpMethod = 'POST', templateSql = null } = {}) {
+    const result = pinner.verifyQuery(sql, { httpMethod });
+    const ctxTaint = getContextTaint();
+    if (templateSql && typeof templateSql === 'string') {
+      const expectedTokens = tokenizeSqlForCount(templateSql);
+      const actualTokens = tokenizeSqlForCount(sql);
+      if (expectedTokens.length !== actualTokens.length || normalizeSqlAstShape(templateSql) !== normalizeSqlAstShape(sql)) {
+        const err = new Error('SQL AST token count or structure mutated by untrusted input.');
+        err.code = 'ARIX_SQL_AST_TAINT_MUTATION';
+        throw err;
+      }
+    }
+    if (isTainted(sql)) {
+      const err = new Error('Tainted SQL string passed directly to database sink; use parameterized queries.');
+      err.code = 'ARIX_SQL_TAINTED_QUERY_BLOCKED';
+      throw err;
+    }
+    // Check if any tainted value from active context was interpolated directly into SQL text
+    if (ctxTaint && ctxTaint.tainted && Array.isArray(params)) {
+      for (const p of params) {
+        if (typeof p === 'string' && p.length >= 4 && /(?:'|\bOR\b|\bUNION\b|--|\/\*)/i.test(p) && sql.includes(p)) {
+          const err = new Error('Tainted SQL payload detected interpolated directly inside SQL statement.');
+          err.code = 'ARIX_SQL_TAINT_INTERPOLATION_BLOCKED';
+          throw err;
+        }
+      }
+    }
+    return Object.freeze({ allowed: true, shape: result.shape, parameterized: Array.isArray(params) });
+  }
+
+  return Object.freeze({
+    guardQuery,
+    verifyQuery: pinner.verifyQuery,
+    exportSignedManifest: pinner.exportSignedManifest,
+    verifySignedManifest: pinner.verifySignedManifest
+  });
+}
+
+/**
+ * Hardened mode prototype lockdown helper. Freezes intrinsic prototypes when
+ * explicitly enabled (or in ARIX_HARDENED_PROTOTYPE_FREEZE=true) and validates
+ * Object.prototype / Array.prototype integrity.
+ */
+export function enableHardenedPrototypeLockdown({ freeze = false } = {}) {
+  const guard = createPrototypeGuard({ mode: 'enforce' });
+  const integrity = guard.verifyIntegrity();
+  if (freeze) {
+    guard.freezeTargets();
+  }
+  return Object.freeze({ ...integrity, frozen: Boolean(freeze), verifyIntegrity: guard.verifyIntegrity });
+}
+
+
+/**
+ * Symlink-safe realpath confinement check before any fs sink access
+ * (defeats Node.js permission-model symlink / UDS bypasses).
+ */
+export function assertSafeRealpath(baseDir, targetPath) {
+  if (!baseDir || !targetPath) {
+    throw Object.assign(new Error('Base directory and target path are required.'), { code: 'FS_REALPATH_INVALID_ARGS' });
+  }
+  const realBase = realpathSync(resolvePath(String(baseDir)));
+  const candidate = resolvePath(realBase, String(targetPath));
+  let realTarget;
+  try {
+    realTarget = realpathSync(candidate);
+  } catch {
+    realTarget = candidate;
+  }
+  const prefix = realBase.endsWith(pathSep) ? realBase : `${realBase}${pathSep}`;
+  if (realTarget !== realBase && !realTarget.startsWith(prefix)) {
+    throw Object.assign(new Error('Symlink or path traversal escaped confined base directory.'), {
+      code: 'FS_SYMLINK_ESCAPE_BLOCKED',
+      baseDir: realBase,
+      resolvedTarget: realTarget
+    });
+  }
+  return realTarget;
+}
+
+/**
+ * Mandatory fail-closed transaction-rollback wrapper for state mutations (OWASP A10:2025).
+ * Ensures any thrown error rolls back partial commits and never fails open.
+ */
+export async function withFailClosedTransaction(txClient, fn) {
+  if (!txClient || typeof fn !== 'function') {
+    throw Object.assign(new Error('Transaction client and mutation callback are required.'), { code: 'TX_INVALID_ARGS' });
+  }
+  if (typeof txClient.begin === 'function') await txClient.begin();
+  try {
+    const result = await fn(txClient);
+    if (typeof txClient.commit === 'function') await txClient.commit();
+    return result;
+  } catch (err) {
+    try {
+      if (typeof txClient.rollback === 'function') await txClient.rollback();
+    } catch {
+      // Rollback best-effort; original error still fails closed
+    }
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+      rolledBack: true,
+      failClosed: true
+    });
+  }
 }

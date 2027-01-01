@@ -49,6 +49,7 @@
     "./identity": "./sdk/identity.js",
     "./identity-risk": "./api/_lib/identity-risk.js",
     "./kms": "./api/_lib/kms.js",
+    "./linear-nfa": "./api/_lib/linear-nfa.js",
     "./next": "./sdk/next.js",
     "./node": "./sdk/node.js",
     "./origin-lock": "./api/_lib/origin-lock.js",
@@ -74,7 +75,9 @@
     "./runtime-membrane": "./api/_lib/runtime-membrane.js",
     "./conservation-guard": "./api/_lib/conservation-guard.js",
     "./perimeter-layers": "./api/_lib/perimeter-layers.js",
-    "./bootstrap-lock": "./sdk/bootstrap-lock.js"
+    "./bootstrap-lock": "./sdk/bootstrap-lock.js",
+    "./elite-runtime-bundle": "./api/_lib/elite-runtime-bundle.js",
+    "./edge-optimizer": "./api/_lib/edge-optimizer.js"
   },
   "dependencies": {
     "@vercel/functions": "3.10.5"

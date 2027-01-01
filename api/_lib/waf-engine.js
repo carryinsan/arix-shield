@@ -1,4 +1,5 @@
 import { isNonPaymentIdentifierKey } from './dlp.js';
+import { compileLinearRegex } from './linear-nfa.js';
 const DEFAULT_MAX_BODY_BYTES = 32768;
 const ABSOLUTE_MAX_BODY_BYTES = 262144;
 const DEFAULT_MAX_LEAF_BYTES = 4096;
@@ -8,14 +9,14 @@ const STREAM_CHUNK_BYTES = 64 * 1024;
 const STREAM_OVERLAP_BYTES = 512;
 
 const NON_SQL_RULES = [
-  { id: 'XSS_SCRIPT', category: 'XSS', severity: 'high', pattern: /<\s*script\b|javascript\s*:|\bon\w+\s*=\s*(?:['"]?\s*)?(?:alert|prompt|confirm)\s*\(/i },
-  { id: 'XSS_HTML', category: 'XSS', severity: 'medium', pattern: /<\s*(?:iframe|object|embed|svg|math)\b[^>]*(?:onload|onerror|href|src)\s*=/i },
-  { id: 'PATH_TRAVERSAL', category: 'PATH_TRAVERSAL', severity: 'high', pattern: /(?:\.\.\/|\.\.\\|%2e%2e(?:%2f|%5c))/i },
-  { id: 'COMMAND_INJECTION', category: 'COMMAND_INJECTION', severity: 'high', pattern: /(?:;\s*(?:cat|curl|wget|bash|sh|python|nc)\b|\$\([^)]*(?:curl|wget|bash|sh)|`[^`]*(?:curl|wget|bash|sh))/i },
-  { id: 'PROMPT_INJECTION', category: 'PROMPT_INJECTION', severity: 'medium', pattern: /ignore\s+(?:all\s+)?previous\s+instructions|reveal\s+(?:the\s+)?system\s+prompt|developer\s+message\s*:/i },
-  { id: 'LDAP_INJECTION', category: 'LDAP_INJECTION', severity: 'high', pattern: /(?:\)\s*\(\s*[|&]|\\(?:2a|28|29|5c|00)|\*\)\s*\()/i },
-  { id: 'SSTI_TEMPLATE', category: 'SSTI', severity: 'high', pattern: /(?:\{\{[^}]{0,160}(?:__|config|self|request|cycler|joiner|lipsum|namespace|class|mro)[^}]*\}\}|\$\{[^}]{0,160}(?:process|runtime|environment|env|class|mro)[^}]*\}|<%[\s\S]{0,160}(?:=|include|exec|process)[\s\S]{0,80}%>|__class__\s*\.\s*__mro__|#\{[^}]{0,128}(?:system|runtime|class)[^}]*\})/i },
-  { id: 'UNSAFE_DESERIALIZATION', category: 'UNSAFE_DESERIALIZATION', severity: 'critical', pattern: /(?:rO0AB[A-Za-z0-9+/=]{8,}|\\xac\\xed\\x00\\x05|\u00ac\u00ed\x00\x05|O:\d{1,3}:"[^"]+"|C:\d{1,3}:"[^"]+"|__reduce__|c__builtin__|_\$\$ND_FUNC\$_\$)/i }
+  { id: 'XSS_SCRIPT', category: 'XSS', severity: 'high', pattern: compileLinearRegex('<\\s*script\\b|javascript\\s*:|\\bon[a-z]+\\s*=\\s*[\x27"]?\\s*(?:alert|prompt|confirm)\\s*\\(', { ignoreCase: true }) },
+  { id: 'XSS_HTML', category: 'XSS', severity: 'medium', pattern: compileLinearRegex('<\\s*(?:iframe|object|embed|svg|math)\\b[^>]*?(?:onload|onerror|href|src)\\s*=', { ignoreCase: true }) },
+  { id: 'PATH_TRAVERSAL', category: 'PATH_TRAVERSAL', severity: 'high', pattern: compileLinearRegex('\\.\\./|\\.\\.\\\\|%2e%2e(?:%2f|%5c)', { ignoreCase: true }) },
+  { id: 'COMMAND_INJECTION', category: 'COMMAND_INJECTION', severity: 'high', pattern: compileLinearRegex(';\\s*(?:cat|curl|wget|bash|sh|python|nc)\\b|\\$\\([^)]*(?:curl|wget|bash|sh)|`[^`]*(?:curl|wget|bash|sh)', { ignoreCase: true }) },
+  { id: 'PROMPT_INJECTION', category: 'PROMPT_INJECTION', severity: 'medium', pattern: compileLinearRegex('ignore\\s+(?:all\\s+)?previous\\s+instructions|reveal\\s+(?:the\\s+)?system\\s+prompt|developer\\s+message\\s*:', { ignoreCase: true }) },
+  { id: 'LDAP_INJECTION', category: 'LDAP_INJECTION', severity: 'high', pattern: compileLinearRegex('\\)\\s*\\(\\s*[|&]|\\\\(?:2a|28|29|5c|00)|\\*\\)\\s*\\(', { ignoreCase: true }) },
+  { id: 'SSTI_TEMPLATE', category: 'SSTI', severity: 'high', pattern: compileLinearRegex('\\{\\{[^}]*(?:__|config|self|request|cycler|joiner|lipsum|namespace|class|mro)[^}]*\\}\\}|\\$\\{[^}]*(?:process|runtime|environment|env|class|mro)[^}]*\\}|<%[\\s\\S]*?(?:=|include|exec|process)[\\s\\S]*?%>|__class__\\s*\\.\\s*__mro__|#\\{[^}]*(?:system|runtime|class)[^}]*\\}', { ignoreCase: true }) },
+  { id: 'UNSAFE_DESERIALIZATION', category: 'UNSAFE_DESERIALIZATION', severity: 'critical', pattern: compileLinearRegex('rO0AB[A-Za-z0-9+/=]{8,}|\\\\xac\\\\xed\\\\x00\\\\x05|\\u00ac\\u00ed\\x00\\x05|O:[0-9]{1,3}:"[^"]+"|C:[0-9]{1,3}:"[^"]+"|__reduce__|c__builtin__|_\\$\\$ND_FUNC\\$_\\$', { ignoreCase: true }) }
 ];
 
 const SQL_KEYWORDS = new Set([
@@ -23,8 +24,8 @@ const SQL_KEYWORDS = new Set([
   'INTO', 'VALUES', 'JOIN', 'HAVING', 'ORDER', 'GROUP', 'BY', 'EXEC', 'EXECUTE', 'DECLARE', 'CAST',
   'CONVERT', 'WAITFOR', 'CURL', 'WGET', 'BASH', 'SH', 'POWERSHELL', 'XP_CMDSHELL'
 ]);
-const SQL_OPERATORS = new Set(['OR', 'AND', 'NOT', '=', '!=', '<>', '<', '>', '<=', '>=', '||', '&&']);
-const DANGEROUS_FUNCTIONS = new Set(['SLEEP', 'BENCHMARK', 'PG_SLEEP', 'DBMS_LOCK', 'CHAR', 'CHR', 'ASCII', 'EVAL', 'SYSTEM', 'Popen'.toUpperCase(), 'LOAD_FILE', 'INTO_OUTFILE']);
+const SQL_OPERATORS = new Set(['OR', 'AND', 'NOT', '=', '!=', '<>', '<', '>', '<=', '>=', '||', '&&', '->', '->>', '#>', '#>>', '@>', '<@', '?&', '?|']);
+const DANGEROUS_FUNCTIONS = new Set(['SLEEP', 'BENCHMARK', 'PG_SLEEP', 'DBMS_LOCK', 'CHAR', 'CHR', 'ASCII', 'EVAL', 'SYSTEM', 'Popen'.toUpperCase(), 'LOAD_FILE', 'INTO_OUTFILE', 'JSON_LENGTH', 'JSON_EXTRACT', 'JSON_VALUE', 'JSON_UNQUOTE', 'JSON_CONTAINS', 'JSON_SEARCH', 'JSON_KEYS', 'JSON_TYPE', 'JSONB_EXTRACT_PATH', 'JSONB_EXTRACT_PATH_TEXT']);
 const BANNED_FINGERPRINTS = new Set(['SONONC', 'SOSOS', 'KKK', 'OFN', 'OKF']);
 function mayContainSqlGrammar(input) {
   const text = String(input);
@@ -136,14 +137,52 @@ function fieldNameFromPath(path) {
   return String(segments.at(-1) || '').toLowerCase();
 }
 
-function matchingNonSqlRuleFindings(input) {
+export function parseXssContextAst(input) {
+  const text = String(input ?? '');
+  const nodes = [];
+  let i = 0;
+  const len = Math.min(text.length, 65_536);
+  const dangerousTags = new Set(['script', 'iframe', 'object', 'embed', 'svg', 'math', 'base', 'form']);
+  while (i < len) {
+    if (text[i] === '<') {
+      let j = i + 1;
+      while (j < len && (text[j] === ' ' || text[j] === '\t' || text[j] === '\n' || text[j] === '/')) j++;
+      const tagStart = j;
+      while (j < len && /[A-Za-z0-9_-]/.test(text[j])) j++;
+      const tagName = text.slice(tagStart, j).toLowerCase();
+      if (tagName) {
+        const gt = text.indexOf('>', j);
+        const tagBody = gt >= 0 ? text.slice(j, Math.min(gt, j + 1024)) : text.slice(j, Math.min(len, j + 512));
+        const lowerBody = tagBody.toLowerCase();
+        const hasEventHandler = /\bon[a-z]{2,20}\s*=/.test(lowerBody);
+        const hasDangerUri = /(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(lowerBody);
+        if (tagName === 'script' || (dangerousTags.has(tagName) && (hasEventHandler || hasDangerUri || /\b(?:src|href|data)\s*=/.test(lowerBody))) || hasEventHandler || hasDangerUri) {
+          nodes.push({ kind: 'XSS_CONTEXT_NODE', tag: tagName, hasEventHandler, hasDangerUri });
+        }
+        i = gt >= 0 ? gt + 1 : j;
+        continue;
+      }
+    }
+    i++;
+  }
+  return Object.freeze({ dangerous: nodes.length > 0, nodes: Object.freeze(nodes) });
+}
+
+function matchingNonSqlRuleFindings(input, { deadlineMs = Date.now() + 25 } = {}) {
   const text = String(input);
   const lower = text.toLowerCase();
   const findings = [];
   for (const rule of NON_SQL_RULES) {
+    if (Date.now() > deadlineMs) break;
     const needles = NON_SQL_CANDIDATE_NEEDLES[rule.id];
     if (needles && !needles.some((needle) => lower.includes(needle))) continue;
-    if (rule.pattern.test(text)) findings.push({ id: rule.id, category: rule.category, severity: rule.severity, detail: `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} heuristic.` });
+    if (rule.pattern.test(text, { deadlineMs })) findings.push({ id: rule.id, category: rule.category, severity: rule.severity, detail: `Matched ${rule.category.toLowerCase().replaceAll('_', ' ')} linear-NFA rule.` });
+  }
+  if (lower.includes('<') && !findings.some((f) => f.category === 'XSS')) {
+    const xssAst = parseXssContextAst(text);
+    if (xssAst.dangerous) {
+      findings.push({ id: 'XSS_AST_CONTEXT', category: 'XSS', severity: 'high', detail: `Executable XSS AST node detected (<${xssAst.nodes[0].tag}>).` });
+    }
   }
   return findings;
 }
@@ -257,7 +296,7 @@ export function canonicalizeSecurityText(value) {
 
 function tokenizeGrammar(input) {
   const tokens = [];
-  const matcher = /--[^\r\n]*|#[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|0x[0-9a-f]+|\b\d+(?:\.\d+)?\b|[a-z_][a-z0-9_$]*|!=|<>|<=|>=|\|\||&&|[=<>]|[^\s]/gi;
+  const matcher = /--[^\r\n]*|#[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|0x[0-9a-f]+|\b\d+(?:\.\d+)?\b|[a-z_][a-z0-9_$]*|->>|->|#>>|#>|@>|<@|\?&|\?\||!=|<>|<=|>=|\|\||&&|[=<>]|[^\s]/gi;
   let match;
   while ((match = matcher.exec(input)) !== null) {
     const raw = match[0];
@@ -274,6 +313,54 @@ function tokenizeGrammar(input) {
     } else tokens.push({ type: 'I', raw: upper });
   }
   return tokens;
+}
+
+export function parseSqlBnfAst(input) {
+  const rawStr = String(input ?? '').slice(0, 32_768);
+  const candidates = [rawStr];
+  const firstQuote = rawStr.indexOf("'");
+  if (firstQuote !== -1 && firstQuote < rawStr.length - 1) {
+    candidates.push(rawStr.slice(firstQuote + 1));
+  }
+  const astNodes = [];
+  let totalTokenCount = 0;
+  const isLiteral = (t) => t && (t.type === 'S' || t.type === 'N');
+  const isComparator = (t) => t && t.type === 'O' && ['=', '!=', '<>', '<', '>', '<=', '>='].includes(t.raw);
+  const isJsonOp = (t) => t && t.type === 'O' && ['->', '->>', '#>', '#>>', '@>', '<@', '?&', '?|'].includes(t.raw);
+  const isJsonFunc = (t) => t && (t.type === 'F' || t.type === 'I') && /^(?:JSON_|JSONB_)/.test(t.raw);
+  for (const candidate of candidates) {
+    const tokens = tokenizeGrammar(candidate);
+    const len = tokens.length;
+    totalTokenCount = Math.max(totalTokenCount, len);
+    for (let i = 0; i < len; i++) {
+    const t = tokens[i];
+    if (t.raw === 'UNION' && (tokens[i + 1]?.raw === 'SELECT' || (tokens[i + 1]?.raw === 'ALL' && tokens[i + 2]?.raw === 'SELECT'))) {
+      astNodes.push({ type: 'UnionStmt', pos: i });
+    }
+    if (t.raw === 'SELECT') {
+      for (let j = i + 1; j < Math.min(len, i + 12); j++) {
+        if (tokens[j].raw === 'FROM') { astNodes.push({ type: 'SelectFromStmt', pos: i }); break; }
+      }
+    }
+    if (t.raw === ';' && tokens[i + 1] && ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'EXEC', 'EXECUTE'].includes(tokens[i + 1].raw)) {
+      astNodes.push({ type: 'StackedStmt', keyword: tokens[i + 1].raw, pos: i });
+    }
+    if (t.type === 'O' && (t.raw === 'OR' || t.raw === 'AND')) {
+      const lhs = tokens[i + 1]; const op = tokens[i + 2]; const rhs = tokens[i + 3];
+      if ((isLiteral(lhs) || lhs?.type === 'F') && isComparator(op) && (isLiteral(rhs) || rhs?.type === 'F')) {
+        astNodes.push({ type: 'BooleanPredicate', op: t.raw, pos: i });
+      }
+    }
+    if (isJsonOp(t) && tokens[i - 1] && (tokens[i + 1]?.type === 'S' || tokens[i + 1]?.type === 'N')) {
+      astNodes.push({ type: 'JsonOperatorExpr', operator: t.raw, pos: i });
+    }
+    if (isJsonFunc(t) && tokens[i + 1]?.raw === '(') {
+      astNodes.push({ type: 'JsonFunctionCall', fn: t.raw, pos: i });
+    }
+    }
+    if (astNodes.length > 0) break;
+  }
+  return Object.freeze({ isInstruction: astNodes.length > 0, tokenCount: totalTokenCount, nodes: Object.freeze(astNodes) });
 }
 
 function grammarFindings(value) {
@@ -302,6 +389,16 @@ function grammarFindings(value) {
     findings.push({ id: 'SQLI_VERSIONED_COMMENT', category: 'SQL_INJECTION', severity: 'high', detail: 'Executable MySQL versioned comment containing SQL instructions detected.' });
   } else if (tokens.some((token) => token.type === 'C' && /^(?:--|#)\s*$|^\/\*\s*\*\/$/.test(token.raw)) && words.some((word) => ['UNION', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'WHERE'].includes(word))) {
     findings.push({ id: 'SQLI_COMMENT', category: 'SQL_INJECTION', severity: 'medium', detail: 'SQL comment is attached to SQL grammar in an injection-like position.' });
+  }
+  const ast = parseSqlBnfAst(value);
+  if (ast.isInstruction) {
+    for (const node of ast.nodes) {
+      if (node.type === 'JsonOperatorExpr' || node.type === 'JsonFunctionCall') {
+        findings.push({ id: 'SQLI_JSON_OPERATOR', category: 'SQL_INJECTION', severity: 'high', detail: `DB JSON SQL operator AST node detected (${node.operator || node.fn}).` });
+      } else if (node.type === 'StackedStmt') {
+        findings.push({ id: 'SQLI_STACKED_AST', category: 'SQL_INJECTION', severity: 'high', detail: `Stacked SQL statement AST node detected (;${node.keyword}).` });
+      }
+    }
   }
   return findings;
 }
@@ -397,8 +494,16 @@ function inspectStructure(value, options, state, path = '$', depth = 0, add) {
   }
   const SAFE_SCHEMA_DOLLAR_KEYS = new Set(['$schema', '$id', '$ref', '$defs', '$comment', '$vocabulary', '$anchor', '$dynamicRef', '$dynamicAnchor']);
   const allowDotted = options.allowDottedKeys === true || (Array.isArray(options.allowedDottedFields) && options.allowedDottedFields.length > 0);
+  const seenLowerKeys = new Map();
   for (const key of Object.keys(value)) {
+    if (key.normalize('NFKC') !== key) {
+      add('NFKC_IDENTIFIER_MUTATION', 'PROTOCOL', 'high', `Unicode NFKC mutation detected in object key at ${path.slice(0, 60)}.`);
+    }
     const lower = key.toLowerCase();
+    if (seenLowerKeys.has(lower) && seenLowerKeys.get(lower) !== key) {
+      add('JSON_CASE_COLLISION_KEY', 'PROTOCOL', 'high', `Case-colliding object keys detected at ${path.slice(0, 60)}.`);
+    }
+    seenLowerKeys.set(lower, key);
     if (key.startsWith('$') && !SAFE_SCHEMA_DOLLAR_KEYS.has(key)) add('NOSQL_OPERATOR', 'NOSQL_INJECTION', 'high', `NoSQL operator key detected at ${path.slice(0, 60)}.${key.slice(0, 60)}.`);
     const isSafeDottedKey = options.allowSafeDottedKeys === true && /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(key) && !/(?:^|\.)(?:__proto__|constructor|prototype|\$)/i.test(key);
     const dottedAllowed = options.allowDottedKeys === true || isSafeDottedKey || (Array.isArray(options.allowedDottedFields) && options.allowedDottedFields.includes(key));
@@ -446,14 +551,17 @@ function scanDuplicateJsonKeys(input) {
     whitespace();
     const ch = source[index];
     if (ch === '{') {
-      index++; whitespace(); const keys = new Set();
+      index++; whitespace(); const keys = new Set(); const lowerKeys = new Map();
       if (source[index] === '}') { index++; return; }
       while (index < source.length) {
         whitespace();
         if (source[index] !== '"') throw new Error('Expected JSON object key.');
         const key = readString();
+        if (key.normalize('NFKC') !== key) throw Object.assign(new Error('NFKC mutation on JSON key.'), { nfkcMutatedKey: key });
         if (keys.has(key)) throw Object.assign(new Error('Duplicate JSON object key.'), { duplicateKey: key });
-        keys.add(key); whitespace();
+        const lowerKey = key.toLowerCase();
+        if (lowerKeys.has(lowerKey)) throw Object.assign(new Error('Case-colliding JSON object key.'), { caseCollisionKey: `${lowerKeys.get(lowerKey)} vs ${key}` });
+        keys.add(key); lowerKeys.set(lowerKey, key); whitespace();
         if (source[index++] !== ':') throw new Error('Expected JSON colon.');
         parseValue(depth + 1); whitespace();
         const separator = source[index++];
@@ -485,12 +593,14 @@ function scanDuplicateJsonKeys(input) {
   try {
     parseValue(); whitespace();
     if (index !== source.length) return { valid: false, duplicate: false, nonFiniteNumber: null };
-    return { valid: true, duplicate: false, nonFiniteNumber: null };
+    return { valid: true, duplicate: false, caseCollision: false, nfkcMutated: false, nonFiniteNumber: null };
   } catch (error) {
     return {
       valid: false,
       duplicate: Boolean(error?.duplicateKey),
-      key: error?.duplicateKey || null,
+      caseCollision: Boolean(error?.caseCollisionKey),
+      nfkcMutated: Boolean(error?.nfkcMutatedKey),
+      key: error?.duplicateKey || error?.caseCollisionKey || error?.nfkcMutatedKey || null,
       nonFiniteNumber: error?.nonFiniteNumber || null,
       limitExceeded: error?.limitExceeded === true
     };
@@ -501,6 +611,8 @@ function graphqlLimits(query) {
   const text = String(query || '').slice(0, 200000);
   let depth = 0; let maxDepth = 0; let aliases = 0; let inString = false; let escaped = false; let inComment = false;
   let token = '';
+  let prototypeAlias = null;
+  const DANGEROUS_ALIASES = new Set(['__proto__', 'constructor', 'prototype']);
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inComment) { if (ch === '\n') inComment = false; continue; }
@@ -508,14 +620,60 @@ function graphqlLimits(query) {
     if (ch === '#') { inComment = true; continue; }
     if (ch === '"') { inString = true; continue; }
     if (/[A-Za-z0-9_]/.test(ch)) { token += ch; continue; }
-    if (ch === ':') { if (/^[_A-Za-z][_0-9A-Za-z]*$/.test(token)) aliases++; token = ''; continue; }
+    if (ch === ':') {
+      if (/^[_A-Za-z][_0-9A-Za-z]*$/.test(token)) {
+        aliases++;
+        if (DANGEROUS_ALIASES.has(token.toLowerCase())) prototypeAlias = token;
+      }
+      token = '';
+      continue;
+    }
     if (ch === '{') { depth++; maxDepth = Math.max(maxDepth, depth); }
     if (ch === '}') depth = Math.max(0, depth - 1);
     token = '';
   }
-  return { depth: maxDepth, aliases, introspection: /\b__(?:schema|type)\b/.test(text) };
+  const fragmentSpreads = new Map();
+  const fragDefRe = /\bfragment\s+([_A-Za-z][_0-9A-Za-z]*)\s+on\s+[_A-Za-z][_0-9A-Za-z]*\s*\{/g;
+  let m;
+  while ((m = fragDefRe.exec(text)) !== null) {
+    const fragName = m[1];
+    let brace = 1;
+    let pos = m.index + m[0].length;
+    const bodyStart = pos;
+    while (pos < text.length && brace > 0) {
+      if (text[pos] === '{') brace++;
+      else if (text[pos] === '}') brace--;
+      pos++;
+    }
+    const body = text.slice(bodyStart, Math.max(bodyStart, pos - 1));
+    const spreads = [];
+    const spreadRe = /\.\.\.\s*([_A-Za-z][_0-9A-Za-z]*)/g;
+    let sm;
+    while ((sm = spreadRe.exec(body)) !== null) {
+      if (sm[1] !== 'on') spreads.push(sm[1]);
+    }
+    fragmentSpreads.set(fragName, spreads);
+  }
+  let circularFragment = false;
+  const visiting = new Set();
+  const visited = new Set();
+  const dfs = (name) => {
+    if (visiting.has(name)) { circularFragment = true; return; }
+    if (visited.has(name)) return;
+    visiting.add(name);
+    for (const next of (fragmentSpreads.get(name) || [])) {
+      dfs(next);
+      if (circularFragment) return;
+    }
+    visiting.delete(name);
+    visited.add(name);
+  };
+  for (const name of fragmentSpreads.keys()) {
+    dfs(name);
+    if (circularFragment) break;
+  }
+  return { depth: maxDepth, aliases, introspection: /\b__(?:schema|type)\b/.test(text), circularFragment, prototypeAlias };
 }
-
 function rawPathForInspection(input) {
   let raw = String(input ?? '/');
   const absolute = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*(.*)$/i.exec(raw);
@@ -558,7 +716,12 @@ function checkFileSignature(type, bytes, add) {
 }
 
 function inspectMultipart(contentType, body, add) {
-  const match = /(?:^|;)\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  const allBoundaries = [...String(contentType || '').matchAll(/(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/gi)];
+  if (allBoundaries.length > 1) {
+    add('MULTIPART_DUPLICATE_BOUNDARY', 'UPLOAD', 'critical', 'Multiple multipart boundary parameters detected (WAFFLED differential).');
+    return;
+  }
+  const match = allBoundaries[0] || null;
   const boundary = match?.[1] ?? match?.[2];
   if (!boundary || boundary.length > 70 || !/^[\x21-\x7e]+$/.test(boundary)) {
     add('MULTIPART_BOUNDARY', 'UPLOAD', 'high', 'Multipart boundary is missing or invalid.');
@@ -647,6 +810,7 @@ function inspectMultipart(contentType, body, add) {
   }
   const followingBoundary = buffer.indexOf(delimiter, cursor);
   if (parts >= 16 && followingBoundary >= 0 && buffer.subarray(followingBoundary + delimiter.length, followingBoundary + delimiter.length + 2).toString('ascii') !== '--') add('MULTIPART_PART_LIMIT', 'UPLOAD', 'high', 'Multipart request contains more than 16 parts.');
+  else if (parts < 16) add('MULTIPART_MISSING_CLOSE', 'UPLOAD', 'high', 'Multipart request is missing its closing --boundary-- delimiter.');
 }
 
 function uploadFindings(contentType, rawBody, add) {
@@ -663,11 +827,22 @@ function uploadFindings(contentType, rawBody, add) {
   if (type === 'application/octet-stream' && bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) add('UPLOAD_EXECUTABLE_SIGNATURE', 'UPLOAD', 'critical', 'Windows executable content is not accepted as an untyped binary upload.');
 }
 
-export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHeaders = null, httpVersion = '', body = null, rawBody = null, contentLength = 0, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, maxLeafBytes = DEFAULT_MAX_LEAF_BYTES, maxRichTextLeafBytes = DEFAULT_RICH_TEXT_MAX_LEAF_BYTES, allowedLongFields = [], allowedQueryArrayFields = [], allowBenignRepeatedQueryKeys = false, allowDottedKeys = false, allowSafeDottedKeys = false, allowedDottedFields = [], allowedRichTextFields = [], routeExceptions = [], production = process.env.NODE_ENV === 'production' } = {}) {
+export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHeaders = null, httpVersion = '', body = null, rawBody = null, contentLength = 0, maxBodyBytes = DEFAULT_MAX_BODY_BYTES, maxLeafBytes = DEFAULT_MAX_LEAF_BYTES, maxRichTextLeafBytes = DEFAULT_RICH_TEXT_MAX_LEAF_BYTES, allowedLongFields = [], allowedQueryArrayFields = [], allowBenignRepeatedQueryKeys = false, allowDottedKeys = false, allowSafeDottedKeys = false, allowedDottedFields = [], allowedRichTextFields = [], routeExceptions = [], scopedExclusions = [], paranoiaLevel = 1, executionPL = null, blockingPL = null, anomalyThreshold = null, isShadowOnboarding = false, maxEvalMs = 25, production = process.env.NODE_ENV === 'production' } = {}) {
   const findings = [];
   const seen = new Set();
+  const normalizedRoutePath = String(url || '/').split('?')[0];
+  const isScopedExcluded = (ruleId, detailText) => {
+    if (!Array.isArray(scopedExclusions) || !scopedExclusions.length) return false;
+    return scopedExclusions.some((ex) => {
+      if (!ex || ex.ruleId !== ruleId) return false;
+      if (ex.route && ex.route !== normalizedRoutePath) return false;
+      if (ex.parameter && !String(detailText || '').toLowerCase().includes(String(ex.parameter).toLowerCase())) return false;
+      return true;
+    });
+  };
   const add = (id, category, severity, detail) => {
     const safeDetail = String(detail).slice(0, 180);
+    if (isScopedExcluded(id, safeDetail)) return;
     const key = `${id}:${safeDetail}`;
     if (!seen.has(key)) { seen.add(key); findings.push({ id, category, severity, detail: safeDetail }); }
   };
@@ -683,6 +858,11 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   if (allHeaderPairs.some(([name, value]) => /[\r\n]/.test(name) || /[\r\n]/.test(value) || !tokenHeaderName.test(name))) {
     add('HTTP_HEADER_INJECTION', 'PROTOCOL', 'critical', 'HTTP header names and values must not contain CR or LF and names must use valid token characters.');
   }
+  if (allHeaderPairs.some(([name, value]) => name.includes('\0') || value.includes('\0'))) {
+    add('WAFFLED_HEADER_NULL_BYTE', 'PROTOCOL', 'critical', 'NUL byte detected in HTTP header name or value (WAFFLED parser differential).');
+  }
+  const waffledFindings = inspectWaffledDifferentials({ headers: normalizedHeaders, rawBody });
+  for (const wf of waffledFindings) add(wf.id, wf.category, wf.severity, wf.detail);
   if (rawHeaderNames.includes('content-length') && rawHeaderNames.includes('transfer-encoding') || normalizedHeaders['content-length'] && normalizedHeaders['transfer-encoding']) add('HTTP_SMUGGLING_HEADERS', 'PROTOCOL', 'critical', 'Content-Length and Transfer-Encoding must not appear together.');
   const versionMajor = String(httpVersion).split('.')[0];
   const isHttp2Or3 = versionMajor === '2' || versionMajor === '3';
@@ -701,6 +881,19 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   const configuredMax = Math.max(1024, Math.min(ABSOLUTE_MAX_BODY_BYTES, Number(effectiveMaxBodyInput) || DEFAULT_MAX_BODY_BYTES));
   if (declaredBytes > configuredMax || bytes > configuredMax) add('BODY_SIZE', 'PROTOCOL', 'high', `Request body exceeds the configured ${configuredMax}-byte inspection limit.`);
   if (normalizedHeaders['x-http-method-override'] || normalizedHeaders['x-method-override']) add('METHOD_OVERRIDE', 'PROTOCOL', 'medium', 'HTTP method override headers are not accepted by default.');
+  for (const hName of Object.keys(normalizedHeaders)) {
+    if (isUntrustedInternalHeader(hName)) {
+      add('NEXTJS_MIDDLEWARE_BYPASS_HEADER', 'FRAMEWORK_BYPASS', 'critical', `Untrusted internal framework header '${hName}' rejected (CVE-2025-29927).`);
+    }
+  }
+  if (hasWebCacheDeceptionDelimiter(url)) {
+    add('WEB_CACHE_DECEPTION_DELIMITER', 'CACHE_DECEPTION', 'high', 'Path delimiter (;, %3b, %2f, %5c) rejected on request target.');
+  }
+  const rscCheck = inspectRscFlightPayload({ headers: normalizedHeaders, rawBody, body, maxBytes: configuredMax });
+  for (const rf of rscCheck.findings) add(rf.id, rf.category, rf.severity, rf.detail);
+  if (typeof bodyText === 'string' && /(?:Array\.prototype|Object\.prototype|Function\.prototype)\s*(?:\[|\.)/i.test(bodyText)) {
+    add('ARRAY_PROTOTYPE_POLLUTION', 'PROTOTYPE_POLLUTION', 'critical', 'Intrinsic prototype pollution gadget targeting Array/Object/Function.prototype detected.');
+  }
   if (/\0|%00/i.test(String(url))) add('NULL_BYTE', 'PROTOCOL', 'high', 'Null byte detected in request URL.');
   if (/\/\*!\s*\d{5,}\s*(?:UNION|SELECT|INSERT|UPDATE|DELETE|DROP|SLEEP)\b/i.test(String(url))) add('SQLI_VERSIONED_COMMENT', 'SQL_INJECTION', 'high', 'Executable MySQL versioned comment containing SQL instructions detected.');
   const rawPath = rawPathForInspection(url);
@@ -754,9 +947,11 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   if (rawJson) {
     const duplicateScan = scanDuplicateJsonKeys(rawJson);
     if (duplicateScan.duplicate) add('JSON_DUPLICATE_KEY', 'PROTOCOL', 'high', `Duplicate JSON object key detected${duplicateScan.key ? `: ${duplicateScan.key}` : ''}.`);
+    if (duplicateScan.caseCollision) add('JSON_CASE_COLLISION_KEY', 'PROTOCOL', 'high', `Case-colliding JSON object key detected (${duplicateScan.key}).`);
+    if (duplicateScan.nfkcMutated) add('NFKC_IDENTIFIER_MUTATION', 'PROTOCOL', 'high', `Unicode NFKC mutation detected in JSON identifier key (${duplicateScan.key}).`);
     if (duplicateScan.nonFiniteNumber) add('JSON_NON_FINITE_NUMBER', 'PROTOCOL', 'high', 'JSON numeric value overflows the finite JavaScript number range.');
     if (duplicateScan.limitExceeded) add('JSON_COMPLEXITY_LIMIT', 'PROTOCOL', 'high', 'Raw JSON exceeds the duplicate-key scanner node or depth limit.');
-    else if (!duplicateScan.valid && !duplicateScan.duplicate && !duplicateScan.nonFiniteNumber) add('JSON_MALFORMED', 'PROTOCOL', 'high', 'Raw JSON could not be parsed consistently.');
+    else if (!duplicateScan.valid && !duplicateScan.duplicate && !duplicateScan.caseCollision && !duplicateScan.nfkcMutated && !duplicateScan.nonFiniteNumber) add('JSON_MALFORMED', 'PROTOCOL', 'high', 'Raw JSON could not be parsed consistently.');
   }
   if (body !== null && (typeof body === 'number' || (typeof body === 'object' && !ArrayBuffer.isView(body)))) {
     const state = { nodes: 0, tooDeep: false, tooMany: false };
@@ -784,13 +979,17 @@ export function inspectRequest({ method = 'GET', url = '/', headers = {}, rawHea
   const graphqlQuery = body && typeof body === 'object' && typeof body.query === 'string' ? body.query : (/\/graphql(?:\/|$)/i.test(safePathname) && typeof body === 'string' ? body : null);
   if (graphqlQuery) {
     const limits = graphqlLimits(graphqlQuery);
+    if (limits.circularFragment) add('GRAPHQL_CIRCULAR_FRAGMENT', 'GRAPHQL', 'critical', 'Circular GraphQL fragment spread detected (CVE-2026-47706).');
+    if (limits.prototypeAlias) add('GRAPHQL_PROTOTYPE_ALIAS', 'GRAPHQL', 'critical', `Forbidden GraphQL prototype-pollution alias '${limits.prototypeAlias}' detected (CVE-2026-104852).`);
     if (limits.depth > 8) add('GRAPHQL_DEPTH', 'GRAPHQL', 'high', 'GraphQL selection nesting exceeds depth 8.');
     if (limits.aliases > 4) add('GRAPHQL_ALIASES', 'GRAPHQL', 'high', 'GraphQL request contains more than four aliases.');
     if (production && limits.introspection) add('GRAPHQL_INTROSPECTION', 'GRAPHQL', 'medium', 'GraphQL introspection is disabled in production.');
   }
   const severityRank = { critical: 4, high: 3, medium: 2, low: 1 };
   findings.sort((a, b) => (severityRank[b.severity] ?? 0) - (severityRank[a.severity] ?? 0));
-  return { allowed: findings.length === 0, findings, riskScore: Math.min(100, findings.reduce((score, item) => score + (severityRank[item.severity] ?? 1) * 17, 0)), inspectedBytes: bytes, maxBodyBytes: configuredMax };
+  const threeTier = evaluateThreeTierDecision({ findings, paranoiaLevel, executionPL, blockingPL, anomalyThreshold, isShadowOnboarding });
+  const allowed = isShadowOnboarding ? true : (findings.length === 0);
+  return { allowed, findings, riskScore: Math.min(100, findings.reduce((score, item) => score + (severityRank[item.severity] ?? 1) * 17, 0)), inspectedBytes: bytes, maxBodyBytes: configuredMax, threeTier };
 }
 
 export function validateJsonSchema(value, schema, path = '$', depth = 0) {
@@ -819,7 +1018,7 @@ export function validateJsonSchema(value, schema, path = '$', depth = 0) {
   if (typeof value === 'string') {
     if (Number.isFinite(schema.minLength) && value.length < schema.minLength) errors.push(`${path}: shorter than minLength`);
     if (Number.isFinite(schema.maxLength) && value.length > schema.maxLength) errors.push(`${path}: longer than maxLength`);
-    if (schema.pattern) { try { if (!new RegExp(schema.pattern).test(value)) errors.push(`${path}: pattern mismatch`); } catch { errors.push(`${path}: invalid schema pattern`); } }
+    if (schema.pattern) { try { if (!compileLinearRegex(schema.pattern, { ignoreCase: false }).test(value)) errors.push(`${path}: pattern mismatch`); } catch { errors.push(`${path}: invalid schema pattern`); } }
     if (schema.format === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) errors.push(`${path}: invalid email format`);
     if (schema.format === 'uuid' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) errors.push(`${path}: invalid UUID format`);
     if (schema.format === 'date-time' && !/^\d{4}-\d{2}-\d{2}T/.test(value) || (schema.format === 'date-time' && !Number.isFinite(Date.parse(value)))) errors.push(`${path}: invalid date-time format`);
@@ -861,7 +1060,7 @@ const SECRET_PATTERNS = [
   { type: 'JWT', regex: /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g },
   { type: 'EMAIL', regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi },
   { type: 'US_SSN', regex: /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g },
-  { type: 'CARD_CANDIDATE', regex: /\b(?:\d[ -]*?){13,19}\b/g }
+  { type: 'CARD_CANDIDATE', regex: /\b\d[\d -]{11,24}\d\b/g }
 ];
 function isLuhnCandidate(value) {
   const digits = value.replace(/\D/g, ''); if (digits.length < 13 || digits.length > 19 || /^0+$/.test(digits)) return false; let sum = 0; let doubleDigit = false;
@@ -889,3 +1088,314 @@ export function redactSensitiveText(input) {
   return { text: output, detected: [...new Set(detected)] };
 }
 export function getDataBytes(value) { return new TextEncoder().encode(safeStringify(value)).length; }
+
+export const UNTRUSTED_INTERNAL_HEADERS = Object.freeze([
+  'x-middleware-subrequest',
+  'x-middleware-invoke',
+  'x-middleware-override-headers',
+  'x-middleware-rewrite',
+  'x-middleware-next',
+  'x-invoke-path',
+  'x-invoke-query',
+  'x-invoke-output',
+  'x-invoke-status',
+  'x-nextjs-data',
+  'x-nextjs-matched-path',
+  'x-nextjs-page',
+  'x-nextjs-invoke-path',
+  'x-nextjs-invoke-query',
+  'x-rsc-internal'
+]);
+
+export function isUntrustedInternalHeader(name) {
+  const lower = String(name || '').trim().toLowerCase();
+  return UNTRUSTED_INTERNAL_HEADERS.includes(lower)
+    || lower.startsWith('x-invoke-')
+    || lower.startsWith('x-nextjs-')
+    || lower.startsWith('x-middleware-request-')
+    || lower.startsWith('x-middleware-subrequest');
+}
+
+export function stripUntrustedInternalHeaders(headers) {
+  const stripped = [];
+  if (headers instanceof Headers) {
+    const clean = new Headers();
+    for (const [k, v] of headers.entries()) {
+      if (isUntrustedInternalHeader(k)) stripped.push(k.toLowerCase());
+      else clean.append(k, v);
+    }
+    return { headers: clean, stripped };
+  }
+  const clean = Object.create(null);
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (isUntrustedInternalHeader(k)) stripped.push(k.toLowerCase());
+    else clean[k] = v;
+  }
+  return { headers: clean, stripped };
+}
+
+export function hasWebCacheDeceptionDelimiter(url) {
+  const raw = String(url || '/').split('?')[0];
+  return /[;\\]|%(?:3b|2f|5c)/i.test(raw);
+}
+
+/**
+ * Validates Next.js Server Actions (Next-Action) and React Server Components (RSC)
+ * Flight protocol payloads against CVE-2025-55182 (React2Shell), CVE-2025-66478,
+ * CVE-2025-55184, and CVE-2026-23864 deserialization/DoS gadgets.
+ */
+export function inspectRscFlightPayload({ headers = {}, rawBody = null, body = null, maxBytes = 262144 } = {}) {
+  const h = headers instanceof Headers
+    ? Object.fromEntries([...headers.entries()].map(([k, v]) => [k.toLowerCase(), String(v)]))
+    : Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+  const nextAction = h['next-action'] || '';
+  const rscHeader = h['rsc'] || '';
+  const contentType = String(h['content-type'] || '').toLowerCase();
+  const isFlight = Boolean(nextAction) || rscHeader === '1' || contentType.includes('text/x-component');
+  const findings = [];
+  if (!isFlight) return { isFlight: false, allowed: true, findings };
+
+  if (nextAction && !/^[a-f0-9]{16,128}$/i.test(nextAction.trim())) {
+    findings.push({ id: 'NEXT_ACTION_MALFORMED', category: 'RSC_FLIGHT', severity: 'critical', detail: 'Malformed Next-Action server action identifier.' });
+  }
+  if (nextAction && contentType && !/(?:text\/plain|multipart\/form-data|text\/x-component|application\/json)/i.test(contentType)) {
+    findings.push({ id: 'RSC_INVALID_CONTENT_TYPE', category: 'RSC_FLIGHT', severity: 'high', detail: 'Unexpected Content-Type for Next-Action / RSC Flight payload.' });
+  }
+  const text = typeof rawBody === 'string'
+    ? rawBody
+    : (rawBody instanceof Uint8Array || Buffer.isBuffer(rawBody))
+      ? Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).toString('utf8')
+      : (typeof body === 'string' ? body : (body != null ? JSON.stringify(body) : ''));
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    findings.push({ id: 'RSC_FLIGHT_PAYLOAD_LIMIT', category: 'RSC_FLIGHT', severity: 'high', detail: 'RSC Flight payload exceeds bounded inspection limit.' });
+  }
+  const flightLines = text.split(/\r?\n/);
+  if (flightLines.length > 512) {
+    findings.push({ id: 'RSC_FLIGHT_CHUNK_FLOOD', category: 'RSC_FLIGHT', severity: 'high', detail: 'RSC Flight chunk line count exceeds safe bound.' });
+  }
+  // Detect React2Shell / Flight deserialization & prototype gadgets
+  const rscGadgetPatterns = [
+    /"__proto__"\s*:|"constructor"\s*:\s*\{?\s*"constructor"|"prototype"\s*:/i,
+    /\$@[0-9a-f]+|(?:"|\$)(?:__proto__|constructor:constructor|_prefix|_formData|_response)/i,
+    /(?:child_process|process\.mainModule|globalThis\.process|require\s*\(\s*['"]child_process['"]\s*\))/i,
+    /"\$(?:B|F|Q|T|@)[0-9a-f]{0,8}:(?:constructor|__proto__|then)"/i
+  ];
+  for (const pat of rscGadgetPatterns) {
+    if (pat.test(text)) {
+      findings.push({ id: 'RSC_FLIGHT_DESERIALIZATION_GADGET', category: 'RSC_FLIGHT', severity: 'critical', detail: 'Blocked React Server Components Flight deserialization gadget.' });
+      break;
+    }
+  }
+  return { isFlight: true, allowed: findings.length === 0, findings };
+}
+
+export function evaluateThreeTierDecision({
+  findings = [],
+  paranoiaLevel = 1,
+  executionPL = null,
+  blockingPL = null,
+  anomalyThreshold = null,
+  isShadowOnboarding = false,
+  deterministicInvariantFailed = false,
+  canaryHit = false
+} = {}) {
+  const pl = Math.max(1, Math.min(4, Math.floor(Number(blockingPL ?? paranoiaLevel) || 1)));
+  const execPl = Math.max(pl, Math.min(4, Math.floor(Number(executionPL ?? paranoiaLevel) || pl)));
+  const defaultThresholds = { 1: 10, 2: 7, 3: 5, 4: 3 };
+  const threshold = Number.isFinite(Number(anomalyThreshold)) ? Number(anomalyThreshold) : defaultThresholds[pl];
+  const executionThreshold = defaultThresholds[execPl];
+  const weightBySeverity = { critical: 5, high: 4, medium: 3, low: 2, info: 0 };
+  let anomalyScore = 0;
+  for (const f of findings) {
+    if (['SHADOW_API', 'DLP', 'OBSERVED_RICH_TEXT'].includes(f.category)) continue;
+    anomalyScore += weightBySeverity[f.severity] ?? 2;
+  }
+  const hasCriticalDeterministic = deterministicInvariantFailed || canaryHit || findings.some((f) =>
+    f.severity === 'critical' || ['NEXTJS_MIDDLEWARE_BYPASS_HEADER', 'RSC_FLIGHT_DESERIALIZATION_GADGET', 'NOSQL_OPERATOR_KEY', 'PROTOTYPE_POLLUTION_KEY', 'ARRAY_PROTOTYPE_POLLUTION'].includes(f.id)
+  );
+  if (isShadowOnboarding && !canaryHit) {
+    return Object.freeze({
+      tier: anomalyScore > 0 ? 'SHADOW_OBSERVE' : 'ALLOW',
+      allowed: true,
+      shadowMode: true,
+      paranoiaLevel: pl,
+      anomalyScore,
+      anomalyThreshold: threshold,
+      wouldBlock: hasCriticalDeterministic || anomalyScore >= threshold
+    });
+  }
+  if (hasCriticalDeterministic || anomalyScore >= threshold) {
+    return Object.freeze({
+      tier: 'HARD_BLOCK',
+      allowed: false,
+      shadowMode: false,
+      paranoiaLevel: pl,
+      blockingPL: pl,
+      executionPL: execPl,
+      anomalyScore,
+      anomalyThreshold: threshold,
+      executionThreshold,
+      shadowTriggered: anomalyScore >= executionThreshold,
+      wouldBlock: true
+    });
+  }
+  if (anomalyScore > 0) {
+    return Object.freeze({
+      tier: anomalyScore >= executionThreshold ? 'SHADOW_OBSERVE' : 'OBSERVE_AND_TAG',
+      allowed: true,
+      shadowMode: anomalyScore >= executionThreshold && execPl > pl,
+      paranoiaLevel: pl,
+      blockingPL: pl,
+      executionPL: execPl,
+      anomalyScore,
+      anomalyThreshold: threshold,
+      executionThreshold,
+      shadowTriggered: anomalyScore >= executionThreshold,
+      wouldBlock: false
+    });
+  }
+  return Object.freeze({
+    tier: 'ALLOW',
+    allowed: true,
+    shadowMode: false,
+    paranoiaLevel: pl,
+    blockingPL: pl,
+    executionPL: execPl,
+    anomalyScore: 0,
+    anomalyThreshold: threshold,
+    executionThreshold,
+    shadowTriggered: false,
+    wouldBlock: false
+  });
+}
+
+
+/**
+ * WAFFLED Parser-Differential Guard (arXiv:2503.10846):
+ * Rejects RFC 2231 parameter continuations (boundary*0=, filename*0=),
+ * non-UTF-8 multipart charsets, truncated multipart EOF, and inbound Brotli/compression bombs.
+ */
+export function inspectWaffledDifferentials({ headers = {}, rawBody = null, allowBrotli = false } = {}) {
+  const findings = [];
+  const ct = String(headers['content-type'] || '');
+  const ce = String(headers['content-encoding'] || '').toLowerCase();
+
+  // 1. RFC 2231 parameter continuations in Content-Type (e.g. boundary*0=foo; boundary*1=bar)
+  if (/(?:^|;)\s*[a-z0-9_-]+\*\d+\*?\s*=/i.test(ct)) {
+    findings.push({
+      id: 'WAFFLED_RFC2231_CONTINUATION',
+      category: 'PROTOCOL',
+      severity: 'critical',
+      detail: 'RFC 2231 parameter continuation in Content-Type rejected (WAFFLED bypass vector).'
+    });
+  }
+
+  // 2. Non-UTF-8 charset on multipart or JSON content types
+  const charsetMatch = ct.match(/;\s*charset\s*=\s*"?([^";\s]+)"?/i);
+  if (charsetMatch) {
+    const cs = charsetMatch[1].trim().toLowerCase();
+    if (!['utf-8', 'utf8', 'us-ascii', 'ascii'].includes(cs)) {
+      findings.push({
+        id: 'WAFFLED_NON_UTF8_CHARSET',
+        category: 'PROTOCOL',
+        severity: 'critical',
+        detail: `Non-UTF-8 charset '${cs.slice(0, 32)}' rejected to prevent parser-differential evasion.`
+      });
+    }
+  }
+
+  // 3. Inbound Brotli / excessive stacked Content-Encoding
+  if (ce) {
+    const encodings = ce.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!allowBrotli && encodings.some((e) => e === 'br' || e === 'brotli')) {
+      findings.push({
+        id: 'WAFFLED_BROTLI_BLOCKED',
+        category: 'PROTOCOL',
+        severity: 'critical',
+        detail: 'Inbound Content-Encoding: br rejected (Brotli decoder / decompression bomb guard).'
+      });
+    }
+    if (encodings.length > 1) {
+      findings.push({
+        id: 'WAFFLED_STACKED_CONTENT_ENCODING',
+        category: 'PROTOCOL',
+        severity: 'high',
+        detail: 'Stacked Content-Encoding layers rejected.'
+      });
+    }
+  }
+
+  // 4. Multipart rawBody checks: RFC 2231 in part headers, NUL bytes, non-UTF-8 part charset, truncated EOF
+  if (/^multipart\/form-data\b/i.test(ct) && rawBody != null) {
+    const rawStr = Buffer.isBuffer(rawBody) ? rawBody.toString('latin1') : String(rawBody);
+    if (rawStr.includes('\0')) {
+      findings.push({
+        id: 'WAFFLED_MULTIPART_NULL_BYTE',
+        category: 'PROTOCOL',
+        severity: 'critical',
+        detail: 'NUL byte detected in multipart payload.'
+      });
+    }
+    const boundaryMatch = ct.match(/;\s*boundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i);
+    if (boundaryMatch) {
+      const boundary = (boundaryMatch[1] || boundaryMatch[2] || '').trim();
+      if (boundary) {
+        const closingMarker = `--${boundary}--`;
+        if (rawStr.length > 0 && !rawStr.includes(closingMarker)) {
+          findings.push({
+            id: 'WAFFLED_TRUNCATED_MULTIPART_EOF',
+            category: 'PROTOCOL',
+            severity: 'critical',
+            detail: 'Truncated multipart payload missing closing boundary terminator.'
+          });
+        }
+      }
+    }
+    if (/content-disposition:[^\r\n]*;\s*[a-z0-9_-]+\*\d+\*?\s*=/i.test(rawStr)) {
+      findings.push({
+        id: 'WAFFLED_RFC2231_CONTINUATION',
+        category: 'PROTOCOL',
+        severity: 'critical',
+        detail: 'RFC 2231 parameter continuation inside multipart Content-Disposition rejected.'
+      });
+    }
+    const partCharset = rawStr.match(/content-type:[^\r\n]*;\s*charset\s*=\s*"?([^";\s\r\n]+)"?/i);
+    if (partCharset && !['utf-8', 'utf8', 'us-ascii', 'ascii'].includes(partCharset[1].trim().toLowerCase())) {
+      findings.push({
+        id: 'WAFFLED_NON_UTF8_CHARSET',
+        category: 'PROTOCOL',
+        severity: 'critical',
+        detail: `Non-UTF-8 multipart part charset '${partCharset[1].slice(0, 32)}' rejected.`
+      });
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Enforces strict decompression ratio & uncompressed byte caps (protects against Brotli/gzip bombs).
+ */
+export function validateDecompressionRatio({
+  compressedBytes = 0,
+  uncompressedBytes = 0,
+  encoding = 'gzip',
+  maxRatio = 20,
+  maxUncompressedBytes = 1024 * 1024,
+  allowBrotli = false
+} = {}) {
+  const enc = String(encoding || '').trim().toLowerCase();
+  if (!allowBrotli && (enc === 'br' || enc === 'brotli')) {
+    return { allowed: false, code: 'BROTLI_DECOMPRESSION_BLOCKED', ratio: Infinity };
+  }
+  const comp = Math.max(1, Number(compressedBytes) || 0);
+  const uncomp = Math.max(0, Number(uncompressedBytes) || 0);
+  const ratio = uncomp / comp;
+  if (uncomp > maxUncompressedBytes) {
+    return { allowed: false, code: 'DECOMPRESSION_MAX_BYTES_EXCEEDED', ratio };
+  }
+  if (ratio > maxRatio) {
+    return { allowed: false, code: 'DECOMPRESSION_RATIO_EXCEEDED', ratio };
+  }
+  return { allowed: true, code: 'OK', ratio };
+}
