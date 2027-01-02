@@ -21,7 +21,7 @@ env:
   ARIX_ENFORCE_FETCH_METADATA: "false"
 
 jobs:
-  01-unit-tests:
+  s01-unit-tests:
     name: "01. Unit Tests & Integrity (Linux)"
     runs-on: ubuntu-latest
     steps:
@@ -40,7 +40,7 @@ jobs:
           name: 01-unit-tests
           path: reports/01-unit-tests
 
-  02-blazehttp:
+  s02-blazehttp:
     name: "02. Chaitin BlazeHTTP (33.8k Samples)"
     runs-on: ubuntu-latest
     steps:
@@ -75,7 +75,7 @@ jobs:
           name: 02-blazehttp
           path: reports/02-blazehttp
 
-  03-gotestwaf-go:
+  s03-gotestwaf-go:
     name: "03. Wallarm GoTestWAF (Go HTTP + PDF)"
     runs-on: ubuntu-latest
     steps:
@@ -117,7 +117,7 @@ jobs:
           name: 03-gotestwaf-go
           path: reports/03-gotestwaf-go
 
-  04-gotestwaf-chrome:
+  s04-gotestwaf-chrome:
     name: "04. Wallarm GoTestWAF (Headless Chrome)"
     runs-on: ubuntu-latest
     steps:
@@ -153,7 +153,7 @@ jobs:
           name: 04-gotestwaf-chrome
           path: reports/04-gotestwaf-chrome
 
-  05-wcp-fast:
+  s05-wcp-fast:
     name: "05. OpenAppSec WCP 2026 (--fast PDF, Clean Small Logs)"
     runs-on: ubuntu-latest
     steps:
@@ -183,7 +183,7 @@ jobs:
           name: 05-wcp-fast
           path: reports/05-wcp-fast
 
-  06-go-ftw:
+  s06-go-ftw:
     name: "06. OWASP CRS go-ftw (All 4 Suites)"
     runs-on: ubuntu-latest
     steps:
@@ -221,7 +221,7 @@ jobs:
           name: 06-go-ftw
           path: reports/06-go-ftw
 
-  07-leipzig-fp:
+  s07-leipzig-fp:
     name: "07. Leipzig Corpora Prose FP Test (5,000 Sentences)"
     runs-on: ubuntu-latest
     steps:
@@ -254,7 +254,7 @@ jobs:
           name: 07-leipzig-fp
           path: reports/07-leipzig-fp
 
-  08-waffled-schemathesis:
+  s08-waffled-schemathesis:
     name: "08. WAFFLED + Schemathesis Contract Fuzzing"
     runs-on: ubuntu-latest
     steps:
@@ -319,7 +319,7 @@ jobs:
           name: 08-waffled-schemathesis
           path: reports/08-waffled-schemathesis
 
-  09-juiceshop-zap-nuclei:
+  s09-juiceshop-zap-nuclei:
     name: "09. Juice Shop + ZAP + Nuclei (Before vs After)"
     runs-on: ubuntu-latest
     steps:
@@ -354,7 +354,7 @@ jobs:
           name: 09-juiceshop-zap-nuclei
           path: reports/09-juiceshop-zap-nuclei
 
-  10-crapi-benchmarkjava:
+  s10-crapi-benchmarkjava:
     name: "10. crAPI Proxy + Full BenchmarkJava (2,740 Cases)"
     runs-on: ubuntu-latest
     steps:
@@ -384,7 +384,7 @@ jobs:
           name: 10-crapi-benchmarkjava
           path: reports/10-crapi-benchmarkjava
 
-  11-ai-guard-full:
+  s11-ai-guard-full:
     name: "11. AI Guard FULL (Smoke + Promptfoo + Garak + PyRIT)"
     runs-on: ubuntu-latest
     steps:
@@ -425,7 +425,7 @@ jobs:
           name: 11-ai-guard-full
           path: reports/11-ai-guard-full
 
-  12-k6-full:
+  s12-k6-full:
     name: "12. Grafana k6 (Full Load + Spike + Soak)"
     runs-on: ubuntu-latest
     steps:
@@ -468,28 +468,28 @@ jobs:
           name: 12-k6-full
           path: reports/12-k6-full
 
-  13-bundle-all-12-suites:
+  s13-bundle-all-12-suites:
     name: "13. Bundle ALL 12 Suites Into ONE Small Verified ZIP"
     runs-on: ubuntu-latest
     if: always()
     needs:
-      - 01-unit-tests
-      - 02-blazehttp
-      - 03-gotestwaf-go
-      - 04-gotestwaf-chrome
-      - 05-wcp-fast
-      - 06-go-ftw
-      - 07-leipzig-fp
-      - 08-waffled-schemathesis
-      - 09-juiceshop-zap-nuclei
-      - 10-crapi-benchmarkjava
-      - 11-ai-guard-full
-      - 12-k6-full
+      - s01-unit-tests
+      - s02-blazehttp
+      - s03-gotestwaf-go
+      - s04-gotestwaf-chrome
+      - s05-wcp-fast
+      - s06-go-ftw
+      - s07-leipzig-fp
+      - s08-waffled-schemathesis
+      - s09-juiceshop-zap-nuclei
+      - s10-crapi-benchmarkjava
+      - s11-ai-guard-full
+      - s12-k6-full
     steps:
       - name: Fail Build If Any Upstream Suite Failed
         run: |
           set -euo pipefail
-          STATUSES="${{ needs.01-unit-tests.result }} ${{ needs.02-blazehttp.result }} ${{ needs.03-gotestwaf-go.result }} ${{ needs.04-gotestwaf-chrome.result }} ${{ needs.05-wcp-fast.result }} ${{ needs.06-go-ftw.result }} ${{ needs.07-leipzig-fp.result }} ${{ needs.08-waffled-schemathesis.result }} ${{ needs.09-juiceshop-zap-nuclei.result }} ${{ needs.10-crapi-benchmarkjava.result }} ${{ needs.11-ai-guard-full.result }} ${{ needs.12-k6-full.result }}"
+          STATUSES="${{ needs.s01-unit-tests.result }} ${{ needs.s02-blazehttp.result }} ${{ needs.s03-gotestwaf-go.result }} ${{ needs.s04-gotestwaf-chrome.result }} ${{ needs.s05-wcp-fast.result }} ${{ needs.s06-go-ftw.result }} ${{ needs.s07-leipzig-fp.result }} ${{ needs.s08-waffled-schemathesis.result }} ${{ needs.s09-juiceshop-zap-nuclei.result }} ${{ needs.s10-crapi-benchmarkjava.result }} ${{ needs.s11-ai-guard-full.result }} ${{ needs.s12-k6-full.result }}"
           echo "Upstream job results: $STATUSES"
           for s in $STATUSES; do
             if [ "$s" != "success" ]; then
