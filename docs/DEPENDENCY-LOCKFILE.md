@@ -12,4 +12,4 @@ npm test
 npm run check
 ```
 
-Commit the resulting `package-lock.json`. Build/deployment automation should use `npm ci`, not dependency-resolving `npm install`. Do not hand-author package versions or integrity hashes. The current archive intentionally does not contain a fabricated lockfile; dependency audit is an open release gate until the above process succeeds.
+Commit the resulting `package-lock.json`. Build/deployment automation should use `npm ci`, not dependency-resolving `npm install`. Do not hand-author package versions or integrity hashes. `package-lock.json` is now included in the repository for reproducible `npm ci` installs; run `npm audit --omit=dev --audit-level=low` in connected CI before release.

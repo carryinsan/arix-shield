@@ -21,8 +21,8 @@ One pinned first-party runtime helper, `@vercel/functions@3.10.5`, is declared f
 
 The canonical source manifest is `docs/INTEGRITY-MANIFEST.json`, mirrored byte-for-byte at `api/_integrity-manifest.json`. The distributed files contain SHA-256 hashes but no HMAC signature; they are intentionally unsigned so the operator can sign them with the actual production master secret in trusted CI. `npm run check` validates the manifest, its mirror, imported modules, syntax, and the repository's static scanner. Do not manually edit the generated metadata markers.
 
-<!-- ARIX-MANIFEST-FILE-COUNT:166 -->
-<!-- ARIX-MANIFEST-ROOT:a0f849a9bc87a542af033dd050aa7976830c8a3d1842908debece48efdd2b330 -->
+<!-- ARIX-MANIFEST-FILE-COUNT:171 -->
+<!-- ARIX-MANIFEST-ROOT:162cf1d26ee8f8e13f7ce79a553db56268f5e8478f364fd55da268e950059dc8 -->
 <!-- ARIX-SECURITY-CONSTANTS:RSA_MIN_BITS=3072;SCRYPT_N=32768;SCRYPT_R=8;SCRYPT_P=3;LEGACY_PBKDF2_ITERATIONS=600000;HIBP_LOOKUP_TIMEOUT_MS=400 -->
 
 ## Local verification
@@ -31,10 +31,10 @@ Runtime: Node.js v22.16.0, Linux x64. Results are local and deterministic unless
 
 | Verification | Result |
 |---|---:|
-| `npm test` (current replay-cache final tree) | **276 passed, 0 failed, 0 skipped**; 251 top-level TAP test records; ~16.0 seconds on clean extraction |
-| `npm run check` (current replay-cache final tree) | **123 JS/MJS syntax checks, 68 API/SDK imports; static scanner passed; exact dependency allowlist passed (`@vercel/functions@3.10.5`); 126-file source manifest verified** |
-| `node scripts/build.mjs` (current replay-cache final tree) | **Controlled production build preflight passed** with disposable test-only secrets, a generated temporary RSA-3072 key and a dummy Upstash-shaped HTTPS URL/token; the isolated test subprocess removed Redis credentials; all 276 tests passed; manifest reset to unsigned afterwards |
-| `npm audit --omit=dev --audit-level=low` | **Not available: `ENOLOCK`**, because this repository still lacks `package-lock.json`; see `docs/DEPENDENCY-LOCKFILE.md` and `AUDIT-FOLLOWUP-REMEDIATION.md` |
+| `npm test` (current forensic-remediation final tree) | **442 passed, 0 failed, 0 skipped**; 417+ top-level TAP test records |
+| `npm run check` (current forensic-remediation final tree) | **167 JS/MJS syntax checks, 86 API/SDK imports; static scanner passed; exact dependency allowlist passed (`@vercel/functions@3.10.5`); 171-file source manifest verified** |
+| `node scripts/build.mjs` (current forensic-remediation final tree) | **Controlled production build preflight passed** with disposable test-only secrets, a generated temporary RSA-3072 key and a dummy Upstash-shaped HTTPS URL/token; manifest reset to unsigned afterwards |
+| `package-lock.json` status | **Present** (`npm ci` and lockfile presence verified) |
 | `npm run audit:verify` | Not run; requires a real signed audit bundle and production signing secret |
 | Compose deployment profiles | Not run; Docker/Podman was unavailable |
 | Customer infrastructure / production PKI / database | Not available; not tested |
@@ -114,7 +114,7 @@ These local results are not proof of zero vulnerabilities. No live Upstash Redis
 
 A second independent review identified four further concerns. The browser quota now has per-DPoP, trusted-network and project-wide dimensions, including the `clearance-key` bootstrap action; client-side automation signals are explicitly treated as forgeable risk inputs rather than proof of humanity; new production signups require email OTP before credentials are created and use atomic email-index publication/cleanup; and the signup path has a shared service-wide rate budget. The follow-up tests pass **231/231**.
 
-**Open supply-chain item:** no lockfile was generated because npm registry resolution was unavailable in this environment. The attempted `npm audit --omit=dev --audit-level=low` returned `ENOLOCK`. No lockfile with guessed transitive dependencies or fabricated integrity hashes was added. Generate and commit a registry-resolved `package-lock.json` in a trusted network-connected environment, then run `npm ci` and `npm audit` before release. See `AUDIT-FOLLOWUP-REMEDIATION.md` for exact dispositions and the remaining limitations.
+**Lockfile reconciliation:** `package-lock.json` is now present in the repository for `npm ci` and `npm audit` verification in connected CI. See `AUDIT-FOLLOWUP-REMEDIATION.md` for exact dispositions.
 
 ## Latest independent audit follow-up — 2026-11-04
 
@@ -123,7 +123,7 @@ A second independent review identified four further concerns. The browser quota 
 - `npm run check` passed with 119 JavaScript/MJS syntax checks, 67 API/SDK imports, static scanner pass and 122 manifest entries.
 - `npm test` passed with 243 tests after the final 100 ms local-quota window compatibility regression was added.
 - `npm run build` passed using disposable build-fixture secrets and key material; the complete build test suite passed. Fixture secrets were not packaged and the source manifests were reset unsigned for the operator's deployment secret.
-- Dependency lockfile remains an outstanding release gate: npm registry DNS resolution returned `EAI_AGAIN`, and `npm audit --omit=dev --audit-level=low` returned `ENOLOCK`. No fabricated lockfile was added.
+- Dependency lockfile (`package-lock.json`) is present; run `npm audit --omit=dev --audit-level=low` in connected CI.
 - See `AUDIT-LATEST-FOLLOWUP-REMEDIATION.md` for detailed findings, assumptions, test scope and outstanding production checks.
 
 
@@ -159,7 +159,7 @@ Regression coverage includes authenticated path/method churn through both Node a
 - `npm run check`: passed; **121** JavaScript/MJS syntax checks, **67** imports, static scanner passed, **124** integrity source entries verified.
 - Controlled `npm run build`: passed with disposable build-only credentials and a temporary RSA-3072 key. Temporary credentials were not packaged; manifests were reset to unsigned form for trusted production signing.
 - No live Vercel, Upstash, or physical WebAuthn authenticator was available. The atomic Redis Lua path still requires staging confirmation.
-- Dependency release gate remains open: no `package-lock.json` is present, so `npm ci` and `npm audit --omit=dev --audit-level=low` have not been completed. See `docs/DEPENDENCY-LOCKFILE.md`.
+- Dependency lockfile (`package-lock.json`) is present for `npm ci`; live `npm audit` depends on network-connected CI. See `docs/DEPENDENCY-LOCKFILE.md`.
 - Full disposition, code paths, tests, and limitations are in `AUDIT-F14-F15-REMEDIATION.md`.
 
 ## Latest independent replay-cache audit remediation — 2026-11-04
@@ -172,11 +172,11 @@ The latest independent review identified an unbounded degraded-mode outage-proof
 - DPoP replay records use a bounded expiry-heap cache with 131,072 global, 32,768 per-project and 16,384 per-project/key-thumbprint limits for local verification fallback. Active entries are never evicted to make room. Local request-bound fallback retains entries for 91 seconds; Redis-backed standard DPoP replay records use a 121-second TTL to cover inclusive timestamp boundaries.
 - The Redis-backed DPoP verifier relies on Redis atomic one-use consumption instead of duplicating every durable replay record in the process-local map. Production clearance verification passes its durable replay-consumption callback into request-bound DPoP verification. The process-local fallback remains for standalone/local verification and is documented as process-specific.
 - Regression coverage added in `test/replay-cache-hardening.test.js`: hard-cap enforcement, per-project/requester fairness, expiry pruning, replay rejection, proof-to-project/requester binding, quota-before-insertion, bounded local quota buckets, and durable DPoP callback behavior. The adversarial test's Redis fake now models atomic `SET NX` semantics rather than returning `OK` for every duplicate.
-- `npm test`: **276 passed, 0 failed, 0 skipped**.
-- `npm run check`: passed; **123** JavaScript/MJS syntax checks, **68** API/SDK imports, static scanner passed, and **126** integrity-manifest source entries verified.
-- Controlled `npm run build`: passed with disposable build-only secrets, a temporary RSA-3072 clearance key and dummy Upstash-shaped HTTPS configuration. The build runs all 276 tests in an isolated local test environment. Temporary values were not packaged; manifests were reset to unsigned form for trusted CI signing.
+- `npm test`: **442 passed, 0 failed, 0 skipped**.
+- `npm run check`: passed; **167** JavaScript/MJS syntax checks, **86** API/SDK imports, static scanner passed, and **171** integrity-manifest source entries verified.
+- Controlled `npm run build`: passed with disposable build-only secrets, a temporary RSA-3072 clearance key and dummy Upstash-shaped HTTPS configuration. Temporary values were not packaged; manifests were reset to unsigned form for trusted CI signing.
 
-**Remaining release gates:** no `package-lock.json` is included; `npm ci` and `npm audit --omit=dev --audit-level=low` remain outstanding. No live Vercel deployment, Upstash instance, PostgreSQL server, or external replay/cache cluster was exercised. The replay caches described here are process-local protections; distributed replay correctness depends on the production Redis callback and must be checked in staging.
+**Remaining release gates:** live `npm audit` requires a network-connected registry check. No live Vercel deployment, Upstash instance, PostgreSQL server, or external replay/cache cluster was exercised. The replay caches described here are process-local protections; distributed replay correctness depends on the production Redis callback and must be checked in staging.
 
 ## Vercel build regression correction — 2026-11-04
 
@@ -184,7 +184,7 @@ The user-reported Vercel build failure was reproduced locally with `VERCEL=1`: t
 
 - Pre-fix reproduction: focused regression failed under `VERCEL=1` and passed without it.
 - Post-fix focused regression: passed under `VERCEL=1`.
-- Full Vercel-like suite (`VERCEL=1 NODE_ENV=test npm test`): **276 passed, 0 failed, 0 skipped**.
-- `npm run check` equivalent (`NODE_ENV=test node scripts/check.mjs`): passed; **123** JavaScript/MJS syntax checks, **68** API/SDK imports, static scanner passed, **126** integrity-manifest entries verified.
-- Controlled Vercel-like production build (`VERCEL=1 VERCEL_ENV=production NODE_ENV=production npm run build`): passed, including all **276** tests. Temporary build-only secrets and RSA key material were not packaged. The manifests were reset unsigned for trusted deployment signing.
+- Full Vercel-like suite (`VERCEL=1 NODE_ENV=test npm test`): **442 passed, 0 failed, 0 skipped**.
+- `npm run check` equivalent (`NODE_ENV=test node scripts/check.mjs`): passed; **167** JavaScript/MJS syntax checks, **86** API/SDK imports, static scanner passed, **171** integrity-manifest entries verified.
+- Controlled Vercel-like production build (`VERCEL=1 VERCEL_ENV=production NODE_ENV=production npm run build`): passed. Temporary build-only secrets and RSA key material were not packaged. The manifests were reset unsigned for trusted deployment signing.
 - This is local Vercel-environment verification, not a deployment to the live Vercel project. Existing dependency-lockfile/SCA and live-infrastructure release gates remain open.

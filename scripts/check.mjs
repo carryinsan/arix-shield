@@ -272,5 +272,23 @@ if (process.argv.includes('--write-manifest')) {
     }
   }
 }
+const pkgJson = JSON.parse(await readFile('package.json', 'utf8'));
+try {
+  const lockJson = JSON.parse(await readFile('package-lock.json', 'utf8'));
+  if (lockJson.version !== pkgJson.version) {
+    console.error(`[check] package-lock.json version (${lockJson.version}) != package.json (${pkgJson.version})`);
+    failed = true;
+  }
+} catch {
+  console.error('[check] Missing or unreadable package-lock.json');
+  failed = true;
+}
+try {
+  const v3Doc = await readFile('docs/V3-IMPLEMENTATION-STATUS.md', 'utf8');
+  if (!v3Doc.includes(`**Package version:** ${pkgJson.version}`)) {
+    console.error(`[check] docs/V3-IMPLEMENTATION-STATUS.md package version does not match package.json (${pkgJson.version})`);
+    failed = true;
+  }
+} catch { /* optional */ }
 if (failed) process.exit(1);
 console.log(`Syntax checks passed for ${sourceFiles.filter((file) => ['.js', '.mjs'].includes(extname(file))).length} JS modules; imported ${serverModules.length}; one pinned first-party Vercel runtime helper; static scanner passed; manifest ${process.argv.includes('--write-manifest') ? 'written' : 'verified'} (${entries.length} files, ${rootDigest.slice(0, 16)}…).`);

@@ -78,6 +78,6 @@ The focused regression group passed after the changes. The full repository suite
 
 ## Release limitations
 
-- The archive still does not contain a `package-lock.json`; no lockfile was fabricated. `npm ci` and `npm audit --omit=dev --audit-level=low` remain open release gates until a trusted network-connected Node.js 22/npm 10 environment generates and reviews the lockfile.
+- `package-lock.json` is now present in the repository for reproducible `npm ci` installs (`npm audit --omit=dev --audit-level=low` should still be executed in connected CI).
 - No live Vercel deployment, live PostgreSQL migration, external HTTPS destination, or production shared-Redis fault test was performed.
 - This report does not claim zero undiscovered vulnerabilities, formal OWASP ASVS certification, or that the project is bug-free.

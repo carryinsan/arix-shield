@@ -2,8 +2,8 @@
   "schema": "arixshield.integrity.v1",
   "algorithm": "SHA-256",
   "generatedAt": "deterministic",
-  "fileCount": 166,
-  "rootDigest": "a0f849a9bc87a542af033dd050aa7976830c8a3d1842908debece48efdd2b330",
+  "fileCount": 171,
+  "rootDigest": "162cf1d26ee8f8e13f7ce79a553db56268f5e8478f364fd55da268e950059dc8",
   "files": [
     {
       "path": "api/_lib/abuse.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "api/_lib/waf-engine.js",
-      "sha256": "1b42796d19038c3048facb715df63dff6b59cd6a02b1811db676503fb49ff107"
+      "sha256": "6127d5fb94abca19e3f5a47fb62bd0705017dead3e705c77a3c2fde5f6669625"
     },
     {
       "path": "api/_lib/watermark.js",
@@ -291,7 +291,7 @@
     },
     {
       "path": "edge/gateway.mjs",
-      "sha256": "86255f97a68dc0edd026496f02112c874d49f95b8eb0968810331d20bef49477"
+      "sha256": "31d1ee139555fc81495c61e65498b1840a8faa527300982a0cce1b6e53a5af74"
     },
     {
       "path": "edge/healthcheck.mjs",
@@ -346,6 +346,10 @@
       "sha256": "178327788ece5275f7b4c864d5aae9fdb456a2161a2209cd6b9ae6a4141d1a4d"
     },
     {
+      "path": "scripts/bench-waf-linux.mjs",
+      "sha256": "eaa79b32359839a3e13ab275c3919d650d06ba2f5a98919e94adf141c59fcae0"
+    },
+    {
       "path": "scripts/bootstrap-host.mjs",
       "sha256": "fb0b4c97386f261ef87e7ff7bd875a532707cef489a71ae3a9488a72e58461ef"
     },
@@ -359,7 +363,7 @@
     },
     {
       "path": "scripts/check.mjs",
-      "sha256": "9ac289a070fe17c342b00c1338a8c38d4034e5a4c13dbb4305fe57e461d09d8a"
+      "sha256": "6f6a1b9eb34af78877bef00fbff6be289623aa2258a7e05128ad9c4cd8241ee4"
     },
     {
       "path": "scripts/compile-breach-filter.mjs",
@@ -372,6 +376,14 @@
     {
       "path": "scripts/db-audit-ast.mjs",
       "sha256": "4bd069f7d249dcf0ebc584125bff063fe37b4d6eb76f63e73f9e8d953782e4c4"
+    },
+    {
+      "path": "scripts/gap-bench/ai-guard-server.mjs",
+      "sha256": "97bbde7b5d234a4916939b4e5dceb9cce5500aeff4fd7acc91e73156de3da473"
+    },
+    {
+      "path": "scripts/gap-bench/leipzig-fp-test.mjs",
+      "sha256": "633c49475c0a4691ffe463ea4cf5c019b20dd1f0c724d12f2ec8e113017e1a8b"
     },
     {
       "path": "scripts/generate-clearance-keys.mjs",
@@ -388,6 +400,10 @@
     {
       "path": "scripts/generate-rls-policies.mjs",
       "sha256": "e0e29ba1cc5e124ff12cf9138fe3b50c27952cd0b70b387793679a1d1138f2b9"
+    },
+    {
+      "path": "scripts/leipzig-fp-test.mjs",
+      "sha256": "5934a7377e4839c1d0f1317fc776c4623d73cd595537d91fe9584beea32720ce"
     },
     {
       "path": "scripts/run-100k-lab.mjs",
@@ -566,6 +582,10 @@
       "sha256": "4a27fa222c2d0028517c3478db8e9f8c6106fb914d55c6aa1bc5ae413bb61600"
     },
     {
+      "path": "test/forensic-13-suite-remediation.test.js",
+      "sha256": "064af0fffcf3148753faf39b2d2484346f0734b9823ad2876db0099d4b996344"
+    },
+    {
       "path": "test/forensic-audit-v2-fixes.test.js",
       "sha256": "621ce7e6b774b533b16f21db75f9cee3484973e137cf24f03cff65894f28246a"
     },
@@ -670,5 +690,8 @@
       "sha256": "892d93f57b3451e3a5203ee2158ab97847352aff87931d2e4023b9468c4a34b9"
     }
   ],
-  "signature": null
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "value": "b1a6fcab0bbb0451c5a9eaeacb45316113447cfb858285bb27267f7f93df67f8"
+  }
 }

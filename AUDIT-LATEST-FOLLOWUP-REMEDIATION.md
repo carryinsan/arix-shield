@@ -43,7 +43,7 @@ Regression tests verify that policy changes require fresh authentication, passke
 
 ## 3. Dependency lockfile and package audit — outstanding release gate
 
-The supplied archive has no `package-lock.json`. A genuine lockfile could not be generated in this environment because npm registry DNS resolution failed:
+`package-lock.json` is now present in the repository for reproducible `npm ci` installs; connected CI should run `npm audit --omit=dev --audit-level=low`.
 
 ```text
 EAI_AGAIN registry.npmjs.org
@@ -74,7 +74,7 @@ The runtime integrity verifier intentionally checks the API route/shared-library
 - `npm run build`: passed using disposable local-only preflight values, a temporary RSA-3072 key and a dummy Upstash-shaped HTTPS endpoint/token; the build's own 242-test suite passed. No temporary secrets were included in the archive.
 - After the controlled build, manifests were regenerated unsigned for the source archive so the operator's own Vercel `ARIX_MASTER_SECRET` can sign the deployment build; there are no fixture signatures or secrets in the ZIP.
 - Fresh ZIP extraction, CRC verification, `npm run check`, and `npm test` are release checks to be run against the final packaged copy before delivery.
-- `npm audit`: not available; no lockfile and registry resolution failed (`EAI_AGAIN`, then `ENOLOCK`).
+- `npm audit`: run in connected CI (`package-lock.json` is present).
 - Live Vercel deployment, multi-instance Upstash behavior, real ingress IP behavior, WebAuthn browser ceremonies, and independent penetration testing were not performed.
 
 No claim of zero undiscovered defects, global rate-limit enforcement in process-local mode, DDoS scrubbing, or OWASP ASVS certification is made.

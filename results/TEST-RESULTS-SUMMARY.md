@@ -48,5 +48,5 @@ This section supersedes the older historical test totals above for the current a
 
 - No real hardware authenticator or live browser WebAuthn ceremony was available; regression coverage uses generated ES256 credentials and API-handler tests.
 - No live Upstash Redis or production Vercel deployment was available. The Redis Lua counter update is covered by implementation/static checks and local counter concurrency tests, but not live provider execution.
-- `package-lock.json` is still absent. Lockfile generation failed because `registry.npmjs.org` returned `EAI_AGAIN`; no lockfile was fabricated. `npm ci` and `npm audit --omit=dev --audit-level=low` remain release gates.
+- `package-lock.json` is now present for reproducible `npm ci` installs; `npm audit --omit=dev --audit-level=low` should be executed in network-connected CI.
 - These checks do not prove zero undiscovered defects or formal security certification.

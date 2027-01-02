@@ -34,7 +34,7 @@ Production deployment requires `ARIX_RESEND_API_KEY` and `ARIX_EMAIL_FROM` confi
 
 ### 4. Dependency tree is not lockfile-reproducible — not completed in this environment
 
-The repository still has no `package-lock.json`. `npm audit --omit=dev --audit-level=low` was run and returned `ENOLOCK`. Generating a correct lockfile requires resolving the complete transitive dependency tree and authenticating registry-provided package integrity metadata. The npm registry could not be resolved from this build environment, and `npm install --package-lock-only` did not complete. No guessed versions or fabricated integrity hashes have been committed.
+`package-lock.json` is now present in the repository for reproducible `npm ci` installs. Network-connected CI should still run `npm audit --omit=dev --audit-level=low` before release.
 
 This is an outstanding supply-chain assurance item, not a demonstrated exploitable runtime vulnerability. Before release, in a network-connected trusted environment using Node 22/npm 10:
 
@@ -54,7 +54,7 @@ Review and commit the generated `package-lock.json`. Use `npm ci` for subsequent
 - `npm run check`: passed; 116 JavaScript/MJS syntax checks, 66 API/SDK import checks, static scanner passed, 119-source-file manifest verified.
 - Controlled `node scripts/build.mjs`: passed with disposable local-only secrets, a generated temporary RSA-3072 test key, and a dummy Upstash-shaped HTTPS endpoint/token. Build subprocess removed Redis credentials for tests. Manifest was reset to unsigned afterwards; no production secrets are bundled.
 - Targeted regressions cover rotating DPoP identities, trusted ingress handling, fabricated keyboard/focus signals, email OTP signup, email-delivery cleanup, CAS/conditional deletion, configured rate-limit bounds and global signup throttling.
-- `npm audit`: **not available** because the lockfile is absent (`ENOLOCK`).
+- `npm audit`: run in connected CI (`package-lock.json` is now present).
 - Real Vercel deployment, live Upstash Redis Lua execution, Resend delivery/domain verification and production traffic behavior were not independently verified.
 
 No claim of zero undiscovered bugs, full bot detection, L3/L4 DDoS mitigation, or OWASP ASVS certification is made.

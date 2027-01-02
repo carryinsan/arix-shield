@@ -1,107 +1,154 @@
-﻿import http from 'node:http';
-import fs from 'node:fs';
-import { inspectRequest, inspectRscFlightPayload, stripUntrustedInternalHeaders } from '../api/_lib/waf-engine.js';
-import { parseCanonicalJsonFrozen } from '../api/_lib/runtime-membrane.js';
+import http from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { createEdgeGatewayServer } from '../edge/gateway.mjs';
+import { validateOpenApiRequest, isOpenApiOperation } from '../api/_lib/schema.js';
 
-const PORT = Number(process.env.PORT || 8080);
-const LOG_PATH = process.env.BENCH_LOG_FILE || '';
-const logStream = LOG_PATH ? fs.createWriteStream(LOG_PATH, { flags: 'a' }) : null;
-const ruleHits = new Map();
-let total = 0, blocked = 0, logCount = 0;
-const MAX_LOGS = 5000;
+// Set benchmark-safe gateway defaults BEFORE request handling when not explicitly overridden
+if (process.env.ARIX_ENFORCE_FETCH_METADATA === undefined) process.env.ARIX_ENFORCE_FETCH_METADATA = 'false';
+if (process.env.ARIX_PRODUCTION === undefined) process.env.ARIX_PRODUCTION = 'true';
+if (process.env.ARIX_MAX_LEAF_BYTES === undefined) process.env.ARIX_MAX_LEAF_BYTES = '65536';
+if (process.env.ARIX_ALLOW_SAFE_DOTTED_KEYS === undefined) process.env.ARIX_ALLOW_SAFE_DOTTED_KEYS = 'true';
+if (process.env.ARIX_ALLOW_BENIGN_REPEATED_QUERY_KEYS === undefined) process.env.ARIX_ALLOW_BENIGN_REPEATED_QUERY_KEYS = 'true';
 
-function record(entry) {
-  const key = entry.reason || (entry.findings?.[0]?.rule || entry.findings?.[0]?.type || 'unknown');
-  if (entry.blocked) ruleHits.set(key, (ruleHits.get(key) || 0) + 1);
-  if (logStream && logCount < MAX_LOGS && entry.blocked) {
-    logCount++;
-    logStream.write(JSON.stringify(entry) + '\n');
+function loadOpenApiDocument() {
+  const candidate = process.env.OPENAPI_SPEC_FILE || process.env.EDGE_OPENAPI_SPEC_FILE || (existsSync('/tmp/openapi.json') ? '/tmp/openapi.json' : '');
+  if (!candidate || !existsSync(candidate)) return null;
+  try {
+    return JSON.parse(readFileSync(candidate, 'utf8'));
+  } catch {
+    return null;
   }
 }
 
-function readBody(req, maxBytes = 2 * 1024 * 1024) {
-  return new Promise((resolve, reject) => {
+export function createBuiltinBenchUpstream({ openApiDoc = null } = {}) {
+  return http.createServer((req, res) => {
+    if (req.method === 'TRACE' || req.method === 'TRACK' || req.method === 'CONNECT') {
+      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
+      res.end(JSON.stringify({ ok: false, error: 'Method not allowed.' }));
+      return;
+    }
+    const urlStr = String(req.url || '/');
+    const pathname = urlStr.split('?')[0];
     const chunks = [];
-    let size = 0;
+    let bytes = 0;
     req.on('data', (c) => {
-      size += c.length;
-      if (size > maxBytes) { reject(new Error('BODY_TOO_LARGE')); req.destroy(); return; }
-      chunks.push(c);
+      bytes += c.length;
+      if (bytes <= 10 * 1024 * 1024) chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      const bodyStr = rawBody.length ? rawBody.toString('utf8') : '';
+      let parsedBody = null;
+      if (bodyStr && String(req.headers['content-type'] || '').toLowerCase().includes('json')) {
+        try { parsedBody = JSON.parse(bodyStr); } catch { parsedBody = undefined; }
+      }
+
+      if (pathname === '/robots.txt') {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('User-agent: *\nAllow: /\n');
+        return;
+      }
+      if (pathname === '/sitemap.xml') {
+        res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' });
+        res.end('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://127.0.0.1/</loc></url></urlset>');
+        return;
+      }
+      if (pathname === '/graphql' || pathname === '/graphql/') {
+        const gq = { data: { __typename: 'Query', ok: true, ping: 'pong' } };
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(gq));
+        return;
+      }
+
+      if (openApiDoc && (pathname === '/api/echo' || isOpenApiOperation(openApiDoc, req.method, pathname))) {
+        const contractCheck = validateOpenApiRequest(openApiDoc, {
+          method: req.method,
+          url: urlStr,
+          headers: req.headers,
+          body: parsedBody === undefined ? bodyStr : parsedBody
+        });
+        if (!contractCheck.valid) {
+          res.writeHead(422, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Schema contract violation', issues: contractCheck.errors }));
+          return;
+        }
+      }
+
+      const accept = String(req.headers.accept || '').toLowerCase();
+      if (pathname === '/' && req.method === 'GET' && accept.includes('text/html')) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Arix Shield Edge Gateway</title></head><body><h1>Arix Shield Edge Gateway</h1><form action="/api/echo" method="get"><input name="q" value="hello"></form></body></html>');
+        return;
+      }
+
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, method: req.method, path: pathname }));
+    });
   });
 }
 
-const server = http.createServer(async (req, res) => {
-  total++;
-  const started = performance.now();
-  try {
-    if (req.url === '/__bench_stats') {
-      const topRules = [...ruleHits.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ total, blocked, allowed: total - blocked, loggedBlocks: logCount, topRules }, null, 2));
+export async function startLinuxBenchGateway({
+  port = Number(process.env.PORT || process.env.EDGE_PORT || 8080),
+  host = process.env.HOST || '127.0.0.1',
+  upstreamUrl = process.env.UPSTREAM_URL || '',
+  openApiDoc = loadOpenApiDocument()
+} = {}) {
+  const { privateKey } = generateKeyPairSync('ed25519');
+  let builtinUpstream = null;
+  let effectiveUpstream = upstreamUrl.trim();
+  if (!effectiveUpstream) {
+    builtinUpstream = createBuiltinBenchUpstream({ openApiDoc });
+    await new Promise((resolve) => builtinUpstream.listen(0, '127.0.0.1', resolve));
+    effectiveUpstream = `http://127.0.0.1:${builtinUpstream.address().port}`;
+  } else {
+    // Allow plain HTTP upstream on any local/docker loopback target if specified explicitly in benchmark harness
+    const u = new URL(effectiveUpstream);
+    if (u.protocol === 'http:' && !['127.0.0.1', '::1', 'localhost'].includes(u.hostname)) {
+      throw new Error(`Unsafe plain HTTP upstream host for bench gateway: ${u.hostname}`);
     }
-    const rawBuf = await readBody(req);
-    const rawStr = rawBuf.toString('utf8');
-    const ct = String(req.headers['content-type'] || '').toLowerCase();
-
-    const { headers: cleanHeaders, stripped } = stripUntrustedInternalHeaders(req.headers);
-    if (stripped.length > 0) {
-      blocked++;
-      record({ blocked: true, method: req.method, url: req.url.slice(0, 200), reason: 'untrusted_internal_header', stripped, ms: Number((performance.now() - started).toFixed(2)) });
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      return res.end('{"blocked":true,"reason":"untrusted_internal_header"}');
-    }
-
-    let parsedBody = rawStr;
-    if (ct.includes('application/json') && rawStr.trim()) {
-      const jc = parseCanonicalJsonFrozen(rawStr);
-      if (jc && (jc.ok === false || jc.valid === false)) {
-        blocked++;
-        record({ blocked: true, method: req.method, url: req.url.slice(0, 200), reason: 'canonical_json_rejected', detail: jc.error || jc.reason, ms: Number((performance.now() - started).toFixed(2)) });
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        return res.end('{"blocked":true,"reason":"canonical_json"}');
-      }
-      parsedBody = jc?.value ?? rawStr;
-    }
-
-    const verdict = inspectRequest({
-      method: req.method,
-      url: req.url,
-      headers: cleanHeaders,
-      rawHeaders: req.rawHeaders,
-      httpVersion: req.httpVersion,
-      body: parsedBody,
-      rawBody: rawStr,
-      contentLength: rawBuf.length
-    });
-
-    if (!verdict.allowed) {
-      blocked++;
-      record({ blocked: true, method: req.method, url: req.url.slice(0, 200), riskScore: verdict.riskScore, findings: verdict.findings, ms: Number((performance.now() - started).toFixed(2)) });
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      return res.end('{"blocked":true}');
-    }
-
-    if (req.headers['next-action'] || req.headers['rsc']) {
-      const rsc = inspectRscFlightPayload(rawStr);
-      if (rsc && rsc.blocked) {
-        blocked++;
-        record({ blocked: true, method: req.method, url: req.url.slice(0, 200), reason: 'rsc_flight_blocked', ms: Number((performance.now() - started).toFixed(2)) });
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        return res.end('{"blocked":true,"reason":"rsc"}');
-      }
-    }
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end('{"ok":true}');
-  } catch (err) {
-    blocked++;
-    record({ blocked: true, method: req.method, url: req.url.slice(0, 200), reason: 'exception', error: err.message });
-    res.writeHead(403, { 'Content-Type': 'application/json' });
-    res.end('{"blocked":true,"reason":"malformed"}');
   }
-});
 
-server.listen(PORT, '0.0.0.0', () => console.log(`[ArixShield Linux Bench] http://127.0.0.1:${PORT} | log=${LOG_PATH || 'none'}`));
+  const gateway = createEdgeGatewayServer({
+    upstreamUrl: effectiveUpstream,
+    privateKey,
+    allowInsecureUpstream: true,
+    drrQuantum: Number(process.env.ARIX_DRR_QUANTUM || 10000),
+    maxBodyBytes: Number(process.env.ARIX_MAX_BODY_BYTES || 8 * 1024 * 1024),
+    maxBufferedBytes: 64 * 1024 * 1024,
+    maxConcurrentRequests: Number(process.env.ARIX_MAX_CONCURRENT || 2048),
+    maxConnections: Number(process.env.ARIX_MAX_CONNECTIONS || 4096),
+    hideProductionSurface: process.env.ARIX_HIDE_PRODUCTION_SURFACE !== 'false',
+    enableTrustedTypesCsp: process.env.ARIX_ENABLE_CSP !== 'false'
+  });
+
+  await new Promise((resolve) => gateway.listen(port, host, resolve));
+  const addr = gateway.address();
+  return {
+    gateway,
+    upstream: builtinUpstream,
+    port: addr.port,
+    host,
+    upstreamUrl: effectiveUpstream,
+    close: async () => {
+      gateway.closeAllConnections?.();
+      await new Promise((resolve) => gateway.close(resolve));
+      if (builtinUpstream) {
+        builtinUpstream.closeAllConnections?.();
+        await new Promise((resolve) => builtinUpstream.close(resolve));
+      }
+    }
+  };
+}
+
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop());
+if (isMain) {
+  const ctx = await startLinuxBenchGateway();
+  console.log(`[ArixShield] Bench Gateway ready on http://${ctx.host}:${ctx.port} -> ${ctx.upstreamUrl}`);
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, async () => {
+      await ctx.close();
+      process.exit(0);
+    });
+  }
+}

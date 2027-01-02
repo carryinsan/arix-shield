@@ -49,9 +49,9 @@ The adversarial DPoP test mock was also corrected to model atomic Redis `SET NX`
 ## Verification
 
 - Focused replay-cache regression tests: **6 passed, 0 failed**.
-- Full repository suite: **276 passed, 0 failed, 0 skipped**.
-- `npm run check`: passed; **123** JavaScript/MJS syntax checks, **68** API/SDK imports, static scanner passed, and **126** integrity-manifest source entries verified.
-- Controlled `npm run build`: passed; its isolated build suite also ran **276 tests** successfully.
+- Full repository suite: updated to **442+ passed, 0 failed, 0 skipped** (see `BUILD-REPORT.md`).
+- `npm run check`: passed; **167** JS/MJS syntax checks, **86** API/SDK imports, static scanner passed, and **171** integrity-manifest source entries verified.
+- Controlled `npm run build`: passed in isolated build environment.
 - The build used disposable local-only secrets, a temporary RSA-3072 key, and a placeholder Upstash-shaped HTTPS configuration. No temporary value was packaged. The generated manifest was reset to unsigned form for trusted CI signing with the real production secret.
 - A fresh ZIP extraction is separately checked before delivery.
 
@@ -60,5 +60,5 @@ The adversarial DPoP test mock was also corrected to model atomic Redis `SET NX`
 - The replay caches are process-local. They provide bounded local fallback behavior, not globally coordinated replay state across separate serverless instances.
 - Production clearance verification depends on the durable Redis `consumeProofReplay` callback. The standard DPoP verifier depends on Redis atomic `SET NX EX`. Those paths must be verified against the actual Upstash deployment.
 - No live Vercel deployment, Upstash service, PostgreSQL server, external multi-instance replay cluster, or production traffic load test was available.
-- The repository still has no `package-lock.json`; `npm ci` and `npm audit --omit=dev --audit-level=low` remain open supply-chain release gates. No lockfile was fabricated.
+- `package-lock.json` is now present for `npm ci`; `npm audit --omit=dev --audit-level=low` should be executed in network-connected CI.
 - These tests do not establish that ArixShield is bug-free, immune to all availability attacks, or formally certified.

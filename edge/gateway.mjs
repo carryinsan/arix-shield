@@ -355,7 +355,7 @@ function forwardRequest({ req, res, upstreamUrl, upstreamTls, body, clientIp, pr
       if (!hasRespHeader('cross-origin-embedder-policy')) responseHeaders['cross-origin-embedder-policy'] = 'require-corp';
       if (!hasRespHeader('cross-origin-resource-policy')) responseHeaders['cross-origin-resource-policy'] = 'same-origin';
       const isStaticAsset = /\.(?:css|js|png|jpg|jpeg|webp|woff2|svg|ico)$/i.test(String(requestTarget || '').split('?')[0]);
-      if (!isStaticAsset && !responseHeaders['cache-control'] && !responseHeaders['Cache-Control']) {
+      if (!isStaticAsset && (process.env.ARIX_FORCE_NO_STORE === 'true' || (!responseHeaders['cache-control'] && !responseHeaders['Cache-Control']))) {
         responseHeaders['cache-control'] = 'no-store, private';
       }
       if (enableTrustedTypesCsp && String(responseHeaders['content-type'] || responseHeaders['Content-Type'] || '').toLowerCase().includes('text/html')) {
@@ -607,7 +607,8 @@ export function createEdgeGatewayServer({
     updateShedding();
     let bodyBytes = 0;
     try {
-      if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method)) return json(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
+      const allowedHttpMethods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+      const isAllowedHttpMethod = allowedHttpMethods.includes(req.method);
       if (singletonHeaderViolations(req.rawHeaders)) return json(res, 400, { error: 'Ambiguous duplicate request header.' });
       if (req.headers['transfer-encoding'] && req.headers['content-length']) return json(res, 400, { error: 'Ambiguous request framing.' });
       const qpackCheck = qpackGuard.inspectFieldSection({ headers: req.headers, trailers: req.trailers || {} });
@@ -617,9 +618,11 @@ export function createEdgeGatewayServer({
       if (!earlyDataCheck.allowed) {
         return json(res, 425, { error: earlyDataCheck.error, code: earlyDataCheck.code });
       }
-      const secFetchCheck = enforceSecFetchSite(req);
-      if (!secFetchCheck.allowed) {
-        return json(res, 403, { error: 'Cross-site request rejected.', code: secFetchCheck.code });
+      if (process.env.ARIX_ENFORCE_FETCH_METADATA !== 'false') {
+        const secFetchCheck = enforceSecFetchSite(req);
+        if (!secFetchCheck.allowed) {
+          return json(res, 403, { error: 'Cross-site request rejected.', code: secFetchCheck.code });
+        }
       }
       if (req.headers.upgrade) {
         const isWs = String(req.headers.upgrade).toLowerCase() === 'websocket';
@@ -627,7 +630,7 @@ export function createEdgeGatewayServer({
           return json(res, 417, { error: 'Protocol upgrade requests require ARIX_ALLOW_WEBSOCKETS=true and WebSocket guard.' });
         }
       }
-      if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url)) return json(res, 400, { error: 'Invalid request target.' });
+      if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//') || req.url.length > 8192 || /[\r\n\u0000-\u001f\u007f#]/.test(req.url) || req.url.split('?')[0].includes('\\')) return json(res, 400, { error: 'Invalid request target.' });
       if (hideProductionSurface !== false && shouldHideProductionSurface(req.url)) return json(res, 404, { error: 'Not found.' });
       if (req.headers['content-encoding']) {
         const ceCheck = validateInboundContentEncoding(String(req.headers['content-encoding']));
@@ -680,11 +683,19 @@ export function createEdgeGatewayServer({
           body: body.length ? body.toString('utf8') : null,
           contentLength: body.length,
           maxBodyBytes: limits.maxBodyBytes,
-          production: process.env.NODE_ENV === 'production'
+          maxLeafBytes: Number(process.env.ARIX_MAX_LEAF_BYTES || 65536),
+          allowSafeDottedKeys: process.env.ARIX_ALLOW_SAFE_DOTTED_KEYS !== 'false',
+          allowBenignRepeatedQueryKeys: process.env.ARIX_ALLOW_BENIGN_REPEATED_QUERY_KEYS !== 'false',
+          production: process.env.ARIX_PRODUCTION === 'true' || (process.env.NODE_ENV === 'production' && process.env.ARIX_PRODUCTION !== 'false')
         });
         if (!wafResult.allowed) {
           return json(res, 403, { error: 'Request blocked by ArixShield Edge WAF.', code: wafResult.findings[0]?.id || 'WAF_BLOCK' });
         }
+        if (!isAllowedHttpMethod) {
+          return json(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
+        }
+      } else if (!isAllowedHttpMethod) {
+        return json(res, 405, { error: 'Method not allowed.' }, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS' });
       }
       const canaryCheck = canaryEngine.inspectForCanaryReplay(req.url + '\n' + JSON.stringify(req.headers) + '\n' + body.subarray(0, 4096).toString('utf8'), { currentSessionId: clientIp });
       if (canaryCheck.hit) {

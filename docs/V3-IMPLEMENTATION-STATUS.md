@@ -1,6 +1,6 @@
 # ArixShield v3 implementation status
 
-**Package version:** 1.4.2
+**Package version:** 1.4.4
 
 **Assessment boundary:** source files and deterministic local tests only. No customer application, production database, customer ingress, cloud account, key custodian, independent SOC, or production network was available.
 
@@ -43,7 +43,7 @@ The submitted brief says “18 domains” but defines only Domains 1–17. No Do
 
 ## Latest repository verification
 
-The v1.4.2 hardening increment is verified by the exact test/check counts recorded in `BUILD-REPORT.md`. Tests use local/injected adapters unless explicitly noted. The production build pipeline must still be run in trusted CI with real deployment secrets and real infrastructure. This is not a production signing event, provider connectivity test, DDoS exercise or independent deployment attestation.
+The v1.4.4 hardening increment is verified by the exact test/check counts recorded in `BUILD-REPORT.md`. Tests use local/injected adapters unless explicitly noted. The production build pipeline must still be run in trusted CI with real deployment secrets and real infrastructure. This is not a production signing event, provider connectivity test, DDoS exercise or independent deployment attestation.
 
 ## Integration requirements for new primitives
 
